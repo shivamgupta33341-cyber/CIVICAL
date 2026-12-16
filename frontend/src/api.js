@@ -1,6 +1,78 @@
-export const API_BASE = (
+const RAW_PRIMARY = (
   import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001"
 ).replace(/\/+$/, "");
+
+function buildApiCandidates() {
+  const candidates = [RAW_PRIMARY];
+  const extra = (import.meta.env.VITE_API_FALLBACKS || "")
+    .split(",")
+    .map((item) => item.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+  for (const url of extra) {
+    if (!candidates.includes(url)) candidates.push(url);
+  }
+  if (/^https:\/\/civical-arpan\.serveousercontent\.com$/i.test(RAW_PRIMARY)) {
+    for (const url of [
+      "https://civical-arpan-b.serveousercontent.com",
+      "https://civical-arpan-c.serveousercontent.com",
+      "https://civical-arpan-d.serveousercontent.com",
+    ]) {
+      if (!candidates.includes(url)) candidates.push(url);
+    }
+  }
+  return candidates;
+}
+
+export const API_CANDIDATES = buildApiCandidates();
+export let API_BASE = RAW_PRIMARY;
+
+export function getApiBase() {
+  return API_BASE;
+}
+
+export function setApiBase(nextBase) {
+  if (nextBase) {
+    API_BASE = nextBase.replace(/\/+$/, "");
+  }
+  return API_BASE;
+}
+
+async function probeHealth(baseUrl, timeoutMs = 4500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${baseUrl}/api/health`, {
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (!data?.ready) return null;
+    return { base: baseUrl, data };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Probe the current backend first, then all fallback Serveo subdomains in parallel.
+ */
+export async function checkHealthWithFailover() {
+  const current = await probeHealth(API_BASE, 4000);
+  if (current) return current;
+
+  const others = API_CANDIDATES.filter((url) => url !== API_BASE);
+  if (!others.length) return null;
+
+  const results = await Promise.all(others.map((url) => probeHealth(url, 4500)));
+  const winner = results.find(Boolean);
+  if (winner) {
+    setApiBase(winner.base);
+    return winner;
+  }
+  return null;
+}
 
 export function getVerdictStyle(verdict) {
   const v = String(verdict || "").toLowerCase();
@@ -41,7 +113,7 @@ export function getVerdictStyle(verdict) {
 }
 
 export async function fetchDatasetImageAsFile(imageUrl, filename) {
-  const fullUrl = imageUrl.startsWith("http") ? imageUrl : `${API_BASE}${imageUrl}`;
+  const fullUrl = imageUrl.startsWith("http") ? imageUrl : `${getApiBase()}${imageUrl}`;
   const response = await fetch(fullUrl);
   if (!response.ok) {
     throw new Error("Could not load dataset sample image.");

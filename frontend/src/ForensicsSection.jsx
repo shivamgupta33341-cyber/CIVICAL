@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { API_BASE } from "./api.js";
+import { getApiBase } from "./api.js";
 import ForensicsPanel from "./ForensicsPanel.jsx";
 
 export default function ForensicsSection({
@@ -53,7 +53,7 @@ export default function ForensicsSection({
     fd.append("save_history", "true");
 
     try {
-      const res = await fetch(`${API_BASE}/api/forensics/analyze`, {
+      const res = await fetch(`${getApiBase()}/api/forensics/analyze`, {
         method: "POST",
         body: fd,
       });

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { API_BASE } from "./api.js";
+import { getApiBase } from "./api.js";
 
 export default function PrivacyStripperSection({ sharedFile = null }) {
   const [file, setFile] = useState(sharedFile);
@@ -20,7 +20,7 @@ export default function PrivacyStripperSection({ sharedFile = null }) {
     fd.append("save_history", "false");
 
     try {
-      const res = await fetch(`${API_BASE}/api/forensics/analyze`, {
+      const res = await fetch(`${getApiBase()}/api/forensics/analyze`, {
         method: "POST",
         body: fd,
       });
@@ -74,7 +74,7 @@ export default function PrivacyStripperSection({ sharedFile = null }) {
     fd.append("file", file);
 
     try {
-      const res = await fetch(`${API_BASE}/api/forensics/strip-metadata`, {
+      const res = await fetch(`${getApiBase()}/api/forensics/strip-metadata`, {
         method: "POST",
         body: fd,
       });

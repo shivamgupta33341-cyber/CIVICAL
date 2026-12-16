@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { API_BASE, formatTimestamp, getVerdictStyle } from "./api.js";
+import { formatTimestamp, getApiBase, getVerdictStyle } from "./api.js";
 
 export default function HistoryDashboard({ refreshKey = 0 }) {
   const [items, setItems] = useState([]);
@@ -33,7 +33,7 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
         scan_type: scanType,
         verdict: verdictFilter,
       });
-      const res = await fetch(`${API_BASE}/api/history?${params.toString()}`);
+      const res = await fetch(`${getApiBase()}/api/history?${params.toString()}`);
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to load scan history.");
       setItems(data.items || []);
@@ -51,7 +51,7 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
 
   async function deleteItem(id) {
     try {
-      const res = await fetch(`${API_BASE}/api/history/${id}`, { method: "DELETE" });
+      const res = await fetch(`${getApiBase()}/api/history/${id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Delete failed");
       loadHistory();
     } catch (err) {
@@ -62,7 +62,7 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
   async function clearAll() {
     if (!window.confirm("Clear all recorded CIVICAL scan history?")) return;
     try {
-      const res = await fetch(`${API_BASE}/api/history`, { method: "DELETE" });
+      const res = await fetch(`${getApiBase()}/api/history`, { method: "DELETE" });
       if (!res.ok) throw new Error("Clear failed");
       loadHistory();
     } catch (err) {

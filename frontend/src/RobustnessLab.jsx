@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { API_BASE, getVerdictStyle } from "./api.js";
+import { getApiBase, getVerdictStyle } from "./api.js";
 
 export default function RobustnessLab({ externalRequest }) {
   const [file, setFile] = useState(null);
@@ -53,7 +53,7 @@ export default function RobustnessLab({ externalRequest }) {
       fd.append("threshold", String(threshold));
 
       try {
-        const res = await fetch(`${API_BASE}/api/robustness/test`, {
+        const res = await fetch(`${getApiBase()}/api/robustness/test`, {
           method: "POST",
           body: fd,
         });

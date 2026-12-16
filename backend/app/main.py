@@ -89,7 +89,7 @@ EXTRA_CORS_ORIGINS = [
 ]
 CORS_ORIGIN_REGEX = os.getenv(
     "CORS_ORIGIN_REGEX",
-    r"^https://([a-zA-Z0-9-]+\.)?(vercel\.app|hf\.space)$",
+    r"^https://([a-zA-Z0-9-]+\.)?(vercel\.app|hf\.space|trycloudflare\.com|ngrok-free\.app)$",
 )
 
 app.add_middleware(

@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { API_BASE, getVerdictStyle } from "./api.js";
+import { getApiBase, getVerdictStyle } from "./api.js";
 import { downloadVideoReport } from "./civicalReports.js";
 import LlmCopilot from "./LlmCopilot.jsx";
 
@@ -66,7 +66,7 @@ export default function VideoDetector({ onScanSaved }) {
     formData.append("save_history", "true");
 
     try {
-      const response = await fetch(`${API_BASE}/api/detect/video`, {
+      const response = await fetch(`${getApiBase()}/api/detect/video`, {
         method: "POST",
         body: formData,
       });

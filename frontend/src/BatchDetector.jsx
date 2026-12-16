@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { API_BASE, getVerdictStyle } from "./api.js";
+import { getApiBase, getVerdictStyle } from "./api.js";
 import { downloadBatchReport } from "./civicalReports.js";
 
 export default function BatchDetector({ onScanSaved }) {
@@ -43,7 +43,7 @@ export default function BatchDetector({ onScanSaved }) {
     formData.append("save_history", "true");
 
     try {
-      const res = await fetch(`${API_BASE}/api/detect/batch`, {
+      const res = await fetch(`${getApiBase()}/api/detect/batch`, {
         method: "POST",
         body: formData,
       });

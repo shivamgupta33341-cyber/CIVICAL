@@ -29,6 +29,7 @@ backend/checkpoints/ai_gen_detector/
 *.safetensors
 
 # Generated archives, backups, & evaluation caches
+.vercel/
 CIVICAL_compact.zip
 *.bak
 *.backup

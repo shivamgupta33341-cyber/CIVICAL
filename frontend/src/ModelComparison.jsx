@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { API_BASE, getVerdictStyle } from "./api.js";
+import { getApiBase, getVerdictStyle } from "./api.js";
 import { downloadComparisonReport } from "./civicalReports.js";
 import CompareSlider from "./CompareSlider.jsx";
 import LlmCopilot from "./LlmCopilot.jsx";
@@ -43,7 +43,7 @@ export default function ModelComparison({ externalRequest, onScanSaved }) {
       formData.append("file", target);
 
       try {
-        const response = await fetch(`${API_BASE}/api/compare/image`, {
+        const response = await fetch(`${getApiBase()}/api/compare/image`, {
           method: "POST",
           body: formData,
         });

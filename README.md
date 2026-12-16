@@ -30,3 +30,15 @@ npm --prefix frontend install
 npm run dev
 ```
 Open `http://localhost:5173`.
+
+## Cloud Deployment (Hugging Face Spaces + Vercel)
+
+### 1. Backend on Hugging Face Spaces (Docker, Free 16 GB RAM CPU Tier)
+1. Create a new Space at `https://huggingface.co/new-space` with **SDK = Docker (Blank)** and **Hardware = CPU basic (16 GB)**.
+2. Connect/push this repository (`Dockerfile` uses `backend/requirements.cloud.txt`, bakes FP16 SwinV2 & SigLIP weights via `backend/download_ai_models.py`, and listens on port `7860`).
+3. Optional Space variables: `GEMINI_API_KEY`, `CORS_ORIGINS`. Your backend URL will look like `https://<hf-user>-<space-name>.hf.space`.
+
+### 2. Frontend on Vercel (`frontend/`)
+1. Import `shivamgupta33341-cyber/CIVICAL` in Vercel with **Root Directory = `frontend`** (Framework Preset: **Vite**).
+2. Add Environment Variable `VITE_API_BASE` = your live backend URL (`https://<hf-user>-<space-name>.hf.space`).
+3. Deploy — `frontend/vercel.json` handles SPA routing and `backend/app/main.py` allows `*.vercel.app` origins automatically.

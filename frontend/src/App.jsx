@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { API_BASE, getVerdictStyle } from "./api.js";
+import { checkHealthWithFailover, getApiBase, getVerdictStyle } from "./api.js";
 import BatchDetector from "./BatchDetector.jsx";
 import { downloadImageReport } from "./civicalReports.js";
 import CompareSlider from "./CompareSlider.jsx";
@@ -86,6 +86,7 @@ export default function App() {
   const [copiedSha, setCopiedSha] = useState(false);
 
   // Cross-section shared state
+  const [apiBase, setActiveApiBase] = useState(getApiBase);
   const [backendInfo, setBackendInfo] = useState({ status: "checking" });
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
   const [compareRequest, setCompareRequest] = useState(null);
@@ -113,21 +114,17 @@ export default function App() {
     return () => stopWebcam();
   }, [stopWebcam]);
 
-  const refreshHealth = useCallback(() => {
-    fetch(`${API_BASE}/api/health`)
-      .then((response) => {
-        if (!response.ok) throw new Error("Offline");
-        return response.json();
-      })
-      .then((data) => {
-        setBackendInfo({
-          ...data,
-          status: data.ready ? "online" : "offline",
-        });
-      })
-      .catch(() => {
-        setBackendInfo({ status: "offline" });
+  const refreshHealth = useCallback(async () => {
+    const hit = await checkHealthWithFailover();
+    if (hit) {
+      setActiveApiBase(hit.base);
+      setBackendInfo({
+        ...hit.data,
+        status: hit.data.ready ? "online" : "offline",
       });
+    } else {
+      setBackendInfo({ status: "offline" });
+    }
   }, []);
 
   useEffect(() => {
@@ -256,7 +253,7 @@ export default function App() {
     formData.append("save_history", "true");
 
     try {
-      const response = await fetch(`${API_BASE}/api/analyze/image`, {
+      const response = await fetch(`${getApiBase()}/api/analyze/image`, {
         method: "POST",
         body: formData,
       });
@@ -304,7 +301,7 @@ export default function App() {
     formData.append("save_history", "true");
 
     try {
-      const response = await fetch(`${API_BASE}/api/analyze/url`, {
+      const response = await fetch(`${getApiBase()}/api/analyze/url`, {
         method: "POST",
         body: formData,
       });
@@ -1000,6 +997,7 @@ export default function App() {
             {/* SECTION 8: DATASETS & LIVE EVALUATION */}
             {activeSection === "datasets" && (
               <DatasetHub
+                key={apiBase}
                 onTestSampleInAnalyzer={handleDatasetSampleToAnalyzer}
                 onTestSampleInCompare={handleDatasetSampleToCompare}
                 onEvaluationSaved={notifyHistoryUpdated}
@@ -1012,6 +1010,7 @@ export default function App() {
             {/* SECTION 10: DEDICATED GEMINI AI COPILOT */}
             {activeSection === "copilot" && (
               <LlmCopilot
+                key={apiBase}
                 standalone
                 analysisResult={latestScan || result}
                 sourceFile={file}
@@ -1023,7 +1022,7 @@ export default function App() {
             )}
 
             {/* SECTION 11: SCAN HISTORY */}
-            {activeSection === "history" && <HistoryDashboard refreshKey={historyRefreshKey} />}
+            {activeSection === "history" && <HistoryDashboard key={apiBase} refreshKey={historyRefreshKey} />}
           </main>
 
           <footer className="footer">

@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { API_BASE, fetchDatasetImageAsFile, getVerdictStyle } from "./api.js";
+import { fetchDatasetImageAsFile, getApiBase, getVerdictStyle } from "./api.js";
 import { downloadLiveDatasetEvalReport } from "./civicalReports.js";
 
 function recomputeMetricsAtThreshold(predictions, threshold) {
@@ -99,7 +99,7 @@ export default function DatasetHub({
 
   const loadDatasets = useCallback(async (preferredId = null) => {
     try {
-      const res = await fetch(`${API_BASE}/api/datasets`);
+      const res = await fetch(`${getApiBase()}/api/datasets`);
       const data = await res.json();
       const list = data.datasets || [];
       setDatasets(list);
@@ -129,7 +129,7 @@ export default function DatasetHub({
         search,
       });
       const res = await fetch(
-        `${API_BASE}/api/datasets/${selectedId}/samples?${params.toString()}`
+        `${getApiBase()}/api/datasets/${selectedId}/samples?${params.toString()}`
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed to load samples");
@@ -149,7 +149,7 @@ export default function DatasetHub({
 
   useEffect(() => {
     if (!selectedId) return;
-    fetch(`${API_BASE}/api/datasets/${selectedId}/last-evaluation`)
+    fetch(`${getApiBase()}/api/datasets/${selectedId}/last-evaluation`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         setEvalReport(data || null);
@@ -190,7 +190,7 @@ export default function DatasetHub({
     formData.append("save_history", "true");
 
     try {
-      const res = await fetch(`${API_BASE}/api/datasets/${selectedId}/evaluate`, {
+      const res = await fetch(`${getApiBase()}/api/datasets/${selectedId}/evaluate`, {
         method: "POST",
         body: formData,
       });
@@ -224,21 +224,21 @@ export default function DatasetHub({
         fd.append("description", customDesc.trim());
         realFiles.forEach((f) => fd.append("real_files", f));
         fakeFiles.forEach((f) => fd.append("fake_files", f));
-        res = await fetch(`${API_BASE}/api/datasets/upload-files`, { method: "POST", body: fd });
+        res = await fetch(`${getApiBase()}/api/datasets/upload-files`, { method: "POST", body: fd });
       } else if (importMode === "zip") {
         if (!zipFile) throw new Error("Choose a .zip archive containing real/ and fake/ folders.");
         const fd = new FormData();
         fd.append("name", customName.trim() || "Custom ZIP Dataset");
         fd.append("description", customDesc.trim());
         fd.append("file", zipFile);
-        res = await fetch(`${API_BASE}/api/datasets/upload-zip`, { method: "POST", body: fd });
+        res = await fetch(`${getApiBase()}/api/datasets/upload-zip`, { method: "POST", body: fd });
       } else {
         if (!folderPath.trim()) throw new Error("Enter a local folder path.");
         const fd = new FormData();
         fd.append("name", customName.trim() || "Local Linked Dataset");
         fd.append("description", customDesc.trim());
         fd.append("folder_path", folderPath.trim());
-        res = await fetch(`${API_BASE}/api/datasets/register-folder`, { method: "POST", body: fd });
+        res = await fetch(`${getApiBase()}/api/datasets/register-folder`, { method: "POST", body: fd });
       }
 
       const data = await res.json();
@@ -264,7 +264,7 @@ export default function DatasetHub({
   async function handleDeleteDataset(dsId) {
     if (!window.confirm("Remove this custom dataset?")) return;
     try {
-      const res = await fetch(`${API_BASE}/api/datasets/${dsId}`, { method: "DELETE" });
+      const res = await fetch(`${getApiBase()}/api/datasets/${dsId}`, { method: "DELETE" });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.detail || "Delete failed");
@@ -530,7 +530,7 @@ export default function DatasetHub({
                     >
                       <div className="relative aspect-square overflow-hidden rounded-xl bg-neutral-200">
                         <img
-                          src={`${API_BASE}${sample.image_url}`}
+                          src={`${getApiBase()}${sample.image_url}`}
                           alt={sample.sample_id}
                           loading="lazy"
                           className="h-full w-full object-cover"
@@ -872,7 +872,7 @@ export default function DatasetHub({
                         }`}
                       >
                         <img
-                          src={`${API_BASE}${p.image_url}`}
+                          src={`${getApiBase()}${p.image_url}`}
                           alt={p.sample_id}
                           className="h-14 w-14 shrink-0 rounded-xl object-cover border border-[var(--c-border)]"
                         />

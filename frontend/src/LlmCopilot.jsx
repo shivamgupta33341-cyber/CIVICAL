@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { API_BASE } from "./api.js";
+import { getApiBase } from "./api.js";
 
 const QUICK_PROMPTS = [
   "Explain why the models agree or disagree on this scan.",
@@ -84,7 +84,7 @@ export default function LlmCopilot({
     try {
       const activeKey = keyOverride !== null ? keyOverride : apiKey;
       const headers = activeKey ? { "X-Gemini-Key": activeKey } : {};
-      const res = await fetch(`${API_BASE}/api/llm/status`, { headers });
+      const res = await fetch(`${getApiBase()}/api/llm/status`, { headers });
       if (!res.ok) return;
       const data = await res.json();
       setLlmStatus(data);
@@ -132,7 +132,7 @@ export default function LlmCopilot({
       const fd = new FormData();
       fd.append("api_key", trimmed);
       fd.append("persist_env", String(persistEnv));
-      const res = await fetch(`${API_BASE}/api/llm/configure`, {
+      const res = await fetch(`${getApiBase()}/api/llm/configure`, {
         method: "POST",
         body: fd,
       });
@@ -165,7 +165,7 @@ export default function LlmCopilot({
     const headers = apiKey.trim() ? { "X-Gemini-Key": apiKey.trim() } : {};
 
     try {
-      const res = await fetch(`${API_BASE}/api/llm/analyze-case`, {
+      const res = await fetch(`${getApiBase()}/api/llm/analyze-case`, {
         method: "POST",
         headers,
         body: fd,
@@ -202,7 +202,7 @@ export default function LlmCopilot({
         "Content-Type": "application/json",
         ...(apiKey.trim() ? { "X-Gemini-Key": apiKey.trim() } : {}),
       };
-      const res = await fetch(`${API_BASE}/api/llm/chat`, {
+      const res = await fetch(`${getApiBase()}/api/llm/chat`, {
         method: "POST",
         headers,
         body: JSON.stringify({

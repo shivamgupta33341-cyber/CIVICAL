@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { API_BASE } from "./api.js";
+import { getApiBase } from "./api.js";
 import CompareSlider from "./CompareSlider.jsx";
 
 export default function ForensicsPanel({ forensics, sourceFile = null }) {
@@ -28,7 +28,7 @@ export default function ForensicsPanel({ forensics, sourceFile = null }) {
     fd.append("file", sourceFile);
 
     try {
-      const res = await fetch(`${API_BASE}/api/forensics/strip-metadata`, {
+      const res = await fetch(`${getApiBase()}/api/forensics/strip-metadata`, {
         method: "POST",
         body: fd,
       });
