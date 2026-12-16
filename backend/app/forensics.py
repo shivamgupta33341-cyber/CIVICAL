@@ -76,6 +76,15 @@ def _encode_png(image_bgr: np.ndarray) -> str:
     return "data:image/png;base64," + base64.b64encode(encoded.tobytes()).decode("ascii")
 
 
+def _encode_jpeg(image_bgr: np.ndarray, quality: int = 86) -> str:
+    success, encoded = cv2.imencode(
+        ".jpg", image_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), quality]
+    )
+    if not success:
+        raise RuntimeError("JPEG encoding failed")
+    return "data:image/jpeg;base64," + base64.b64encode(encoded.tobytes()).decode("ascii")
+
+
 def _resize_for_preview(image_bgr: np.ndarray, max_dim: int = 512) -> np.ndarray:
     h, w = image_bgr.shape[:2]
     scale = min(1.0, max_dim / max(h, w))
@@ -125,8 +134,8 @@ def compute_ela(image_bgr: np.ndarray, quality: int = 90) -> dict[str, Any]:
     heat_gray = np.clip(gray_diff * scale, 0, 255).astype(np.uint8)
     ela_heatmap = cv2.applyColorMap(heat_gray, cv2.COLORMAP_INFERNO)
 
-    preview_amp = _resize_for_preview(amplified, 512)
-    preview_heat = _resize_for_preview(ela_heatmap, 512)
+    preview_amp = _resize_for_preview(amplified, 420)
+    preview_heat = _resize_for_preview(ela_heatmap, 420)
 
     return {
         "ela_mean": round(ela_mean, 3),
@@ -134,8 +143,8 @@ def compute_ela(image_bgr: np.ndarray, quality: int = 90) -> dict[str, Any]:
         "ela_max": round(ela_max, 2),
         "ela_p95": round(ela_p95, 3),
         "ela_spatial_cv": round(block_cv, 3),
-        "ela_image": _encode_png(preview_amp),
-        "ela_heatmap": _encode_png(preview_heat),
+        "ela_image": _encode_jpeg(preview_amp),
+        "ela_heatmap": _encode_jpeg(preview_heat),
     }
 
 
@@ -189,14 +198,14 @@ def compute_fft_spectrum(image_bgr: np.ndarray) -> dict[str, Any]:
     norm_mag = log_mag / max(float(np.max(log_mag)), 1e-6)
     mag_u8 = np.uint8(np.clip(norm_mag * 255.0, 0, 255))
     fft_color = cv2.applyColorMap(mag_u8, cv2.COLORMAP_MAGMA)
-    fft_color = cv2.resize(fft_color, (360, 360), interpolation=cv2.INTER_CUBIC)
+    fft_color = cv2.resize(fft_color, (320, 320), interpolation=cv2.INTER_CUBIC)
 
     return {
         "low_freq_ratio": round(low_ratio, 4),
         "mid_freq_ratio": round(mid_ratio, 4),
         "high_freq_ratio": round(high_ratio, 4),
         "high_freq_peak_ratio": round(hf_peak_ratio, 3),
-        "fft_spectrum": _encode_png(fft_color),
+        "fft_spectrum": _encode_jpeg(fft_color),
     }
 
 

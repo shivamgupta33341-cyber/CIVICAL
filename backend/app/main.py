@@ -19,6 +19,7 @@ import cv2
 from facenet_pytorch import MTCNN
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, Response
 import numpy as np
 from pydantic import BaseModel
@@ -99,6 +100,7 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["Content-Disposition", "X-Clean-SHA256", "X-Original-SHA256"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 if str(TRAINING) not in sys.path:
     sys.path.insert(0, str(TRAINING))
@@ -212,6 +214,16 @@ def encode_png(image: np.ndarray) -> str:
     return "data:image/png;base64," + value
 
 
+def encode_jpeg(image: np.ndarray, quality: int = 86) -> str:
+    success, encoded = cv2.imencode(
+        ".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), quality]
+    )
+    if not success:
+        raise RuntimeError("JPEG encoding failed")
+    value = base64.b64encode(encoded.tobytes()).decode("ascii")
+    return "data:image/jpeg;base64," + value
+
+
 def _validate_image_bytes(data: bytes) -> np.ndarray:
     if len(data) > MAX_UPLOAD:
         raise HTTPException(status_code=413, detail="Maximum image size is 10 MB")
@@ -287,7 +299,7 @@ def make_gradcam(features: torch.Tensor, gradients: torch.Tensor, crop: np.ndarr
     cam = cv2.resize(cam, (IMAGE_SIZE, IMAGE_SIZE))
     heatmap = cv2.applyColorMap(np.uint8(cam * 255), cv2.COLORMAP_JET)
     overlay = cv2.addWeighted(crop, 0.60, heatmap, 0.40, 0)
-    return encode_png(heatmap), encode_png(overlay)
+    return encode_jpeg(heatmap), encode_jpeg(overlay)
 
 
 def analyze_face(crop: np.ndarray, with_gradcam: bool = True) -> dict[str, Any]:
@@ -319,7 +331,7 @@ def analyze_face(crop: np.ndarray, with_gradcam: bool = True) -> dict[str, Any]:
         "fake_class_percentage": round(fake_score * 100, 2),
         "model_predicted_class": predicted_class,
         "gradcam_target": "fake_class" if predicted_class == 1 else "real_class",
-        "original_face": encode_png(crop),
+        "original_face": encode_jpeg(crop),
         "heatmap": heatmap,
         "gradcam_overlay": overlay,
     }
@@ -496,11 +508,11 @@ def _render_annotated_overview(
         cv2.rectangle(canvas, (x1, ty - th - 8), (min(w - 1, x1 + tw + 12), ty + 4), color, -1)
         cv2.putText(canvas, label, (x1 + 6, ty - 2), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 2, cv2.LINE_AA)
 
-    max_dim = 960
+    max_dim = 800
     scale = min(1.0, max_dim / max(h, w))
     if scale < 1.0:
         canvas = cv2.resize(canvas, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
-    return encode_png(canvas)
+    return encode_jpeg(canvas, quality=85)
 
 
 def _run_face_models(
@@ -543,7 +555,7 @@ def _run_face_models(
         "fake_class_percentage": cal["ensemble_fake_percentage"],
         "xception_fake_percentage": x_pct,
         "efficientnet_fake_percentage": e_pct,
-        "original_face": encode_png(crop),
+        "original_face": encode_jpeg(crop),
         "heatmap": primary_cam_heatmap,
         "gradcam_overlay": primary_cam_overlay,
         "efficientnet_gradcam_overlay": (e_res or {}).get("gradcam_overlay"),
@@ -1654,7 +1666,7 @@ def detect_video(
                 annotated = frame.copy()
                 cv2.rectangle(annotated, (bx, by), (bx + bw, by + bh), (255, 200, 0), 2)
 
-                preview_width = min(560, annotated.shape[1])
+                preview_width = min(440, annotated.shape[1])
                 scale = preview_width / annotated.shape[1]
                 preview_height = max(1, int(annotated.shape[0] * scale))
                 thumbnail = cv2.resize(annotated, (preview_width, preview_height))
@@ -1668,7 +1680,7 @@ def detect_video(
                         "xception_fake_percentage": x_pct,
                         "efficientnet_fake_percentage": e_pct,
                         "status": "analyzed",
-                        "preview": encode_png(thumbnail),
+                        "preview": encode_jpeg(thumbnail, quality=84),
                     }
                 )
         finally:
