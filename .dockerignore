@@ -1,0 +1,15 @@
+.git/
+.venv/
+backend/.venv/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.env
+backend/.env
+backend/app/civical_history.db
+backend/checkpoints/ai_gen_detector/
+backend/datasets/*_last_eval.json
+CIVICAL_compact.zip
+CIVICAL_Project_Report.docx

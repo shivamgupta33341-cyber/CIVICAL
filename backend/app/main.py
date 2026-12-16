@@ -7,6 +7,7 @@ from functools import lru_cache
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -74,15 +75,27 @@ MAX_VIDEO_SECONDS = 20
 
 app = FastAPI(title="CIVICAL AI Detection & Forensics API", version="2.0.0")
 
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+EXTRA_CORS_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+CORS_ORIGIN_REGEX = os.getenv(
+    "CORS_ORIGIN_REGEX",
+    r"^https://([a-zA-Z0-9-]+\.)?(vercel\.app|hf\.space)$",
+)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_origins=DEFAULT_CORS_ORIGINS + EXTRA_CORS_ORIGINS,
+    allow_origin_regex=CORS_ORIGIN_REGEX or None,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition", "X-Clean-SHA256", "X-Original-SHA256"],
 )
@@ -584,6 +597,16 @@ def _evaluate_single_dataset_image(image_path: Path, detector: str) -> dict[str,
 # -----------------------------
 # Health check
 # -----------------------------
+
+@app.get("/")
+def root():
+    return {
+        "service": "CIVICAL AI Detection & Forensics API",
+        "status": "running",
+        "health": "/api/health",
+        "docs": "/docs",
+    }
+
 
 @app.get("/api/health")
 def health():
