@@ -1,0 +1,37 @@
+# Environments & Secrets
+.env
+backend/.env
+**/.env
+!.env.example
+.venv/
+backend/.venv/
+venv/
+env/
+
+# Python caches & SQLite runtime DB
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.pytest_cache/
+backend/app/civical_history.db
+*.db
+*.sqlite3
+
+# Frontend dependencies & build outputs
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+
+# Large >100MB AI-generation weights (download via backend/download_ai_models.py)
+backend/checkpoints/ai_gen_detector/
+*.safetensors
+
+# Generated archives, backups, & evaluation caches
+CIVICAL_compact.zip
+*.bak
+*.backup
+backend/datasets/*_last_eval.json
+.DS_Store
+Thumbs.db

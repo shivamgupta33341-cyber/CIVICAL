@@ -1,0 +1,15 @@
+{
+  "id": "openrl_deepfake_insight",
+  "name": "OpenRL InsightFace Deepfakes (Subset)",
+  "description": "Neural face-swapped portraits (InsightFace) paired with real IMDB-WIKI portraits from OpenRL/DeepFakeFace.",
+  "domain": "neural_face_swap",
+  "source_repo": "huggingface:OpenRL/DeepFakeFace",
+  "real_count": 50,
+  "fake_count": 50,
+  "total_count": 100,
+  "subtype_counts": {
+    "imdb_wiki_real": 50,
+    "insightface_swap": 50
+  },
+  "downloaded_at": "2026-12-15T15:19:10Z"
+}

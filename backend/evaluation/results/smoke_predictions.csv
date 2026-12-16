@@ -1,0 +1,13 @@
+video_id,image_path,label,category,time_seconds,xception_score,efficientnet_score,status,error
+real/0000,dataset\test\real\0000_frame_01.jpg,0,real,2.433,38.79,47.85,ok,
+real/0000,dataset\test\real\0000_frame_02.jpg,0,real,4.867,2.91,1.09,ok,
+real/0000,dataset\test\real\0000_frame_03.jpg,0,real,7.3,12.36,3.28,ok,
+real/0001,dataset\test\real\0001_frame_01.jpg,0,real,1.6,60.01,61.58,ok,
+real/0001,dataset\test\real\0001_frame_02.jpg,0,real,3.2,32.87,69.54,ok,
+real/0001,dataset\test\real\0001_frame_03.jpg,0,real,4.8,25.02,50.07,ok,
+fake/0000_fake,dataset\test\fake\0000_fake_frame_01.jpg,1,fake,2.433,99.82,95.68,ok,
+fake/0000_fake,dataset\test\fake\0000_fake_frame_02.jpg,1,fake,4.867,99.85,75.5,ok,
+fake/0000_fake,dataset\test\fake\0000_fake_frame_03.jpg,1,fake,7.3,99.96,98.32,ok,
+fake/0001_fake,dataset\test\fake\0001_fake_frame_01.jpg,1,fake,1.6,99.81,98.69,ok,
+fake/0001_fake,dataset\test\fake\0001_fake_frame_02.jpg,1,fake,3.2,99.71,99.7,ok,
+fake/0001_fake,dataset\test\fake\0001_fake_frame_03.jpg,1,fake,4.8,99.57,99.12,ok,

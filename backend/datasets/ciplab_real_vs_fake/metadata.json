@@ -1,0 +1,15 @@
+{
+  "id": "ciplab_real_vs_fake",
+  "name": "Real vs Fake Face Benchmark (Subset)",
+  "description": "Expert-manipulated composite fake faces (easy/mid/hard) paired with real portrait photos from Yonsei CIPLab Real-and-Fake-Face-Detection.",
+  "domain": "composite_face_manipulation",
+  "source_repo": "github:SkyThonk/real-and-fake-face-detection",
+  "real_count": 60,
+  "fake_count": 60,
+  "total_count": 120,
+  "subtype_counts": {
+    "authentic_face": 60,
+    "photoshop_mid": 60
+  },
+  "downloaded_at": "2026-12-15T15:15:58Z"
+}
