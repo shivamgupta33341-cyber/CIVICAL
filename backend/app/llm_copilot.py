@@ -12,6 +12,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 import cv2
@@ -20,8 +21,10 @@ import numpy as np
 import requests
 
 
-ROOT = Path(__file__).resolve().parents[2]
-BACKEND_ENV_PATH = ROOT / "backend" / ".env"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ROOT = BACKEND_DIR.parent
+BACKEND_ENV_PATH = BACKEND_DIR / ".env"
+RUNTIME_ENV_PATH = Path(tempfile.gettempdir()) / "civical_data" / ".env"
 
 SUPPORTED_GEMINI_MODELS = [
     "gemini-2.5-flash",
@@ -33,9 +36,9 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
 def _load_env_key() -> str:
-    if BACKEND_ENV_PATH.is_file():
-        load_dotenv(dotenv_path=BACKEND_ENV_PATH, override=False)
-    load_dotenv(dotenv_path=ROOT / ".env", override=False)
+    for env_path in (RUNTIME_ENV_PATH, BACKEND_ENV_PATH, ROOT / ".env"):
+        if env_path.is_file():
+            load_dotenv(dotenv_path=env_path, override=False)
     return (os.getenv("GEMINI_API_KEY") or "").strip()
 
 
@@ -49,22 +52,31 @@ def save_gemini_key_to_env(api_key: str) -> None:
     cleaned = api_key.strip()
     if not cleaned:
         raise ValueError("API key cannot be empty")
-    BACKEND_ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    lines: list[str] = []
-    if BACKEND_ENV_PATH.is_file():
-        lines = BACKEND_ENV_PATH.read_text(encoding="utf-8").splitlines()
-    updated = False
-    new_lines: list[str] = []
-    for line in lines:
-        if line.startswith("GEMINI_API_KEY="):
-            new_lines.append(f"GEMINI_API_KEY={cleaned}")
-            updated = True
-        else:
-            new_lines.append(line)
-    if not updated:
-        new_lines.append(f"GEMINI_API_KEY={cleaned}")
-    BACKEND_ENV_PATH.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
     os.environ["GEMINI_API_KEY"] = cleaned
+
+    use_runtime = bool(os.getenv("VERCEL") or os.getenv("RENDER")) or not os.access(
+        BACKEND_DIR, os.W_OK
+    )
+    target_path = RUNTIME_ENV_PATH if use_runtime else BACKEND_ENV_PATH
+    try:
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        lines: list[str] = []
+        if target_path.is_file():
+            lines = target_path.read_text(encoding="utf-8").splitlines()
+        updated = False
+        new_lines: list[str] = []
+        for line in lines:
+            if line.startswith("GEMINI_API_KEY="):
+                new_lines.append(f"GEMINI_API_KEY={cleaned}")
+                updated = True
+            else:
+                new_lines.append(line)
+        if not updated:
+            new_lines.append(f"GEMINI_API_KEY={cleaned}")
+        target_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    except OSError:
+        # Read-only or ephemeral filesystem: process env still remains active.
+        pass
 
 
 def get_llm_status(override_key: str | None = None) -> dict[str, Any]:

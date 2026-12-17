@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from pathlib import Path
 import sqlite3
+import tempfile
 import threading
 import time
 from typing import Any
@@ -14,7 +16,16 @@ import cv2
 import numpy as np
 
 
-DB_PATH = Path(__file__).resolve().parent / "civical_history.db"
+def _resolve_db_path() -> Path:
+    default_dir = Path(__file__).resolve().parent
+    if not (os.getenv("VERCEL") or os.getenv("RENDER")) and os.access(default_dir, os.W_OK):
+        return default_dir / "civical_history.db"
+    runtime_dir = Path(tempfile.gettempdir()) / "civical_data"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    return runtime_dir / "civical_history.db"
+
+
+DB_PATH = _resolve_db_path()
 _DB_LOCK = threading.Lock()
 
 

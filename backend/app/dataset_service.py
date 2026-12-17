@@ -5,9 +5,11 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import tempfile
 import time
 from typing import Any, Callable
 import zipfile
@@ -27,11 +29,25 @@ from sklearn.metrics import (
 from .calibration import calibrate_prediction
 
 
-ROOT = Path(__file__).resolve().parents[2]
-DATASETS_DIR = ROOT / "backend" / "datasets"
-UADFV_BASE = ROOT / "backend" / "evaluation"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+DATASETS_DIR = BACKEND_DIR / "datasets"
+UADFV_BASE = BACKEND_DIR / "evaluation"
 UADFV_MANIFEST = UADFV_BASE / "dataset" / "manifest.csv"
-REGISTRY_FILE = DATASETS_DIR / "custom_registry.json"
+
+
+def _resolve_runtime_datasets_dir() -> Path:
+    if not (os.getenv("VERCEL") or os.getenv("RENDER")) and os.access(
+        DATASETS_DIR if DATASETS_DIR.exists() else BACKEND_DIR,
+        os.W_OK,
+    ):
+        return DATASETS_DIR
+    runtime = Path(tempfile.gettempdir()) / "civical_data" / "datasets"
+    runtime.mkdir(parents=True, exist_ok=True)
+    return runtime
+
+
+RUNTIME_DATASETS_DIR = _resolve_runtime_datasets_dir()
+REGISTRY_FILE = RUNTIME_DATASETS_DIR / "custom_registry.json"
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
@@ -106,7 +122,7 @@ def _load_custom_registry() -> dict[str, dict[str, Any]]:
 
 
 def _save_custom_registry(reg: dict[str, dict[str, Any]]) -> None:
-    DATASETS_DIR.mkdir(parents=True, exist_ok=True)
+    RUNTIME_DATASETS_DIR.mkdir(parents=True, exist_ok=True)
     REGISTRY_FILE.write_text(json.dumps(reg, indent=2), encoding="utf-8")
 
 
@@ -130,7 +146,9 @@ def _build_dataset_descriptor(
     real_count = sum(1 for r in rows if r["category"] == "real")
     fake_count = sum(1 for r in rows if r["category"] == "fake")
 
-    eval_cache_path = DATASETS_DIR / f"{ds_id}_last_eval.json"
+    eval_cache_path = RUNTIME_DATASETS_DIR / f"{ds_id}_last_eval.json"
+    if not eval_cache_path.is_file():
+        eval_cache_path = DATASETS_DIR / f"{ds_id}_last_eval.json"
     last_eval = None
     if eval_cache_path.is_file():
         try:
@@ -189,9 +207,14 @@ def list_datasets_internal() -> dict[str, dict[str, Any]]:
         if uadfv:
             datasets[uadfv["id"]] = uadfv
 
-    # 2. Subfolders inside backend/datasets/
-    if DATASETS_DIR.is_dir():
-        for child in sorted(DATASETS_DIR.iterdir()):
+    # 2. Subfolders inside bundled backend/datasets/ and runtime uploads
+    seen_roots: list[Path] = [DATASETS_DIR]
+    if RUNTIME_DATASETS_DIR != DATASETS_DIR:
+        seen_roots.append(RUNTIME_DATASETS_DIR)
+    for root_dir in seen_roots:
+        if not root_dir.is_dir():
+            continue
+        for child in sorted(root_dir.iterdir()):
             if not child.is_dir():
                 continue
             ds_id = child.name
@@ -203,7 +226,9 @@ def list_datasets_internal() -> dict[str, dict[str, Any]]:
                     meta = json.loads(meta_file.read_text(encoding="utf-8"))
                 except Exception:
                     meta = {}
-            is_custom = ds_id.startswith("custom_") or bool(meta.get("custom"))
+            is_custom = (
+                root_dir == RUNTIME_DATASETS_DIR and root_dir != DATASETS_DIR
+            ) or ds_id.startswith("custom_") or bool(meta.get("custom"))
             desc = _build_dataset_descriptor(
                 ds_id,
                 meta,
@@ -341,7 +366,7 @@ def _finalize_custom_dataset(
     rows: list[dict[str, Any]],
     source_repo: str,
 ) -> dict[str, Any]:
-    ds_dir = DATASETS_DIR / ds_id
+    ds_dir = RUNTIME_DATASETS_DIR / ds_id
     ds_dir.mkdir(parents=True, exist_ok=True)
     real_count = sum(1 for r in rows if r["category"] == "real")
     fake_count = sum(1 for r in rows if r["category"] == "fake")
@@ -386,7 +411,7 @@ def _finalize_custom_dataset(
 
 def import_zip_dataset(name: str, description: str, zip_bytes: bytes) -> dict[str, Any]:
     ds_id = f"custom_{_slugify(name)}_{int(time.time()) % 100000}"
-    ds_dir = DATASETS_DIR / ds_id
+    ds_dir = RUNTIME_DATASETS_DIR / ds_id
     rows: list[dict[str, Any]] = []
 
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
@@ -442,7 +467,7 @@ def import_uploaded_files(
     fake_payloads: list[tuple[str, bytes]],
 ) -> dict[str, Any]:
     ds_id = f"custom_{_slugify(name)}_{int(time.time()) % 100000}"
-    ds_dir = DATASETS_DIR / ds_id
+    ds_dir = RUNTIME_DATASETS_DIR / ds_id
     rows: list[dict[str, Any]] = []
 
     idx = 0
@@ -524,7 +549,7 @@ def delete_custom_dataset(dataset_id: str) -> bool:
     if ds.get("builtin", True):
         raise PermissionError("Built-in benchmark datasets cannot be deleted.")
 
-    folder = DATASETS_DIR / dataset_id
+    folder = RUNTIME_DATASETS_DIR / dataset_id
     if folder.is_dir():
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -533,7 +558,7 @@ def delete_custom_dataset(dataset_id: str) -> bool:
         reg.pop(dataset_id)
         _save_custom_registry(reg)
 
-    cache_file = DATASETS_DIR / f"{dataset_id}_last_eval.json"
+    cache_file = RUNTIME_DATASETS_DIR / f"{dataset_id}_last_eval.json"
     if cache_file.is_file():
         cache_file.unlink(missing_ok=True)
     return True
@@ -697,7 +722,15 @@ def evaluate_dataset(
         "predictions": predictions,
     }
 
-    DATASETS_DIR.mkdir(parents=True, exist_ok=True)
-    cache_path = DATASETS_DIR / f"{dataset_id}_last_eval.json"
+    RUNTIME_DATASETS_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path = RUNTIME_DATASETS_DIR / f"{dataset_id}_last_eval.json"
     cache_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+
+
+def get_last_evaluation_report(dataset_id: str) -> dict[str, Any] | None:
+    for base in (RUNTIME_DATASETS_DIR, DATASETS_DIR):
+        cache_path = base / f"{dataset_id}_last_eval.json"
+        if cache_path.is_file():
+            return json.loads(cache_path.read_text(encoding="utf-8"))
+    return None

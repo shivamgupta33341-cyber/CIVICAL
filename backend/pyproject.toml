@@ -1,0 +1,37 @@
+[project]
+name = "civical-backend"
+version = "2.0.0"
+description = "CIVICAL Deepfake & AI-Generated Media Forensics FastAPI backend"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.34.0",
+    "pydantic>=2.9.0",
+    "python-dotenv>=1.0.1",
+    "python-multipart>=0.0.18",
+    "requests>=2.32.3",
+    "numpy>=2.1.0,<3",
+    "pillow>=11.0.0",
+    "opencv-python-headless>=4.11.0.86",
+    "scikit-learn>=1.6.0",
+    "efficientnet-pytorch>=0.7.1",
+    "safetensors>=0.4.5",
+    "transformers==5.27.1",
+    "torch==2.7.1",
+    "torchvision==0.22.1",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.vercel]
+entrypoint = "app.main:app"
+
+[tool.vercel.scripts]
+build = "python download_ai_models.py"

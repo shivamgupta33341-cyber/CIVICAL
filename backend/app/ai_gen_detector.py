@@ -7,7 +7,9 @@ both with and without human faces.
 
 from __future__ import annotations
 
+import gc
 import math
+import os
 from pathlib import Path
 import threading
 from typing import Any
@@ -19,8 +21,8 @@ import torch
 from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 
-ROOT = Path(__file__).resolve().parents[2]
-AI_GEN_CHECKPOINT_DIR = ROOT / "backend" / "checkpoints" / "ai_gen_detector"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+AI_GEN_CHECKPOINT_DIR = BACKEND_DIR / "checkpoints" / "ai_gen_detector"
 SWINV2_DIR = AI_GEN_CHECKPOINT_DIR / "swinv2"
 SIGLIP_DIR = AI_GEN_CHECKPOINT_DIR / "siglip"
 
@@ -57,6 +59,15 @@ def _find_ai_label_index(id2label: dict[Any, Any]) -> int:
     return 0
 
 
+def is_low_memory_mode() -> bool:
+    flag = os.getenv("CIVICAL_LOW_MEMORY", "").strip().lower()
+    if flag in {"1", "true", "yes"}:
+        return True
+    if flag in {"0", "false", "no"}:
+        return False
+    return bool(os.getenv("VERCEL") or os.getenv("RENDER"))
+
+
 def _load_single_backbone(
     model_dir: Path,
     device: torch.device,
@@ -67,11 +78,27 @@ def _load_single_backbone(
         str(model_dir),
         local_files_only=True,
         dtype=dtype,
+        low_cpu_mem_usage=True,
     )
     model.to(device)
     model.eval()
     ai_idx = _find_ai_label_index(getattr(model.config, "id2label", {}) or {})
     return processor, model, ai_idx
+
+
+def _infer_and_release(
+    model_dir: Path,
+    rgb_image: Image.Image,
+    device: torch.device,
+) -> tuple[float, float]:
+    """Load a single backbone, score one image, and release weights to cap RAM."""
+    with _load_lock:
+        processor, model, ai_idx = _load_single_backbone(model_dir, device)
+        try:
+            return _infer_backbone_logits(rgb_image, processor, model, ai_idx, device)
+        finally:
+            del processor, model
+            gc.collect()
 
 
 def _get_models() -> tuple[Any, Any, int, Any, Any, int, torch.device]:
@@ -145,22 +172,31 @@ def predict_ai_generated(image_bgr: np.ndarray) -> dict[str, Any]:
     rgb_array = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
     rgb_image = Image.fromarray(rgb_array)
 
-    (
-        swin_proc,
-        swin_mdl,
-        swin_ai_idx,
-        sig_proc,
-        sig_mdl,
-        sig_ai_idx,
-        device,
-    ) = _get_models()
+    if is_low_memory_mode():
+        if not is_ai_gen_detector_available():
+            raise RuntimeError(
+                "AI-generated image detector checkpoints are missing under backend/checkpoints/ai_gen_detector"
+            )
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        p_swin, lo_swin = _infer_and_release(SWINV2_DIR, rgb_image, device)
+        p_sig, lo_sig = _infer_and_release(SIGLIP_DIR, rgb_image, device)
+    else:
+        (
+            swin_proc,
+            swin_mdl,
+            swin_ai_idx,
+            sig_proc,
+            sig_mdl,
+            sig_ai_idx,
+            device,
+        ) = _get_models()
 
-    p_swin, lo_swin = _infer_backbone_logits(
-        rgb_image, swin_proc, swin_mdl, swin_ai_idx, device
-    )
-    p_sig, lo_sig = _infer_backbone_logits(
-        rgb_image, sig_proc, sig_mdl, sig_ai_idx, device
-    )
+        p_swin, lo_swin = _infer_backbone_logits(
+            rgb_image, swin_proc, swin_mdl, swin_ai_idx, device
+        )
+        p_sig, lo_sig = _infer_backbone_logits(
+            rgb_image, sig_proc, sig_mdl, sig_ai_idx, device
+        )
 
     sig_weight = (
         LOW_GATE_SIGLIP_WEIGHT

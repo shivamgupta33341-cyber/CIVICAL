@@ -1,6 +1,11 @@
-const RAW_PRIMARY = (
-  import.meta.env.VITE_API_BASE || "http://127.0.0.1:8001"
-).replace(/\/+$/, "");
+const ENV_PRIMARY = (import.meta.env.VITE_API_BASE || "")
+  .trim()
+  .replace(/\/+$/, "");
+
+const RAW_PRIMARY =
+  ENV_PRIMARY === "same-origin" || ENV_PRIMARY === "/"
+    ? ""
+    : ENV_PRIMARY || (import.meta.env.PROD ? "" : "http://127.0.0.1:8001");
 
 function buildApiCandidates() {
   const candidates = [RAW_PRIMARY];
@@ -31,13 +36,13 @@ export function getApiBase() {
 }
 
 export function setApiBase(nextBase) {
-  if (nextBase) {
-    API_BASE = nextBase.replace(/\/+$/, "");
+  if (nextBase !== undefined && nextBase !== null) {
+    API_BASE = String(nextBase).replace(/\/+$/, "");
   }
   return API_BASE;
 }
 
-async function probeHealth(baseUrl, timeoutMs = 4500) {
+async function probeHealth(baseUrl, timeoutMs = 18000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -59,7 +64,7 @@ async function probeHealth(baseUrl, timeoutMs = 4500) {
  * Probe the current backend first, then all fallback Serveo subdomains in parallel.
  */
 export async function checkHealthWithFailover() {
-  const current = await probeHealth(API_BASE, 4000);
+  const current = await probeHealth(API_BASE, 18000);
   if (current) return current;
 
   const others = API_CANDIDATES.filter((url) => url !== API_BASE);

@@ -16,7 +16,10 @@ import time
 from typing import Any
 
 import cv2
-from facenet_pytorch import MTCNN
+try:
+    from facenet_pytorch import MTCNN
+except ImportError:
+    from .mtcnn_vendor import MTCNN
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -26,13 +29,17 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 import torch
 
-from .ai_gen_detector import is_ai_gen_detector_available, predict_ai_generated
+from .ai_gen_detector import (
+    is_ai_gen_detector_available,
+    is_low_memory_mode,
+    predict_ai_generated,
+)
 from .calibration import DEFAULT_THRESHOLD, calibrate_prediction
 from .dataset_service import (
-    DATASETS_DIR,
     delete_custom_dataset,
     evaluate_dataset,
     get_dataset_samples,
+    get_last_evaluation_report,
     import_uploaded_files,
     import_zip_dataset,
     list_datasets,
@@ -62,10 +69,17 @@ from .url_fetcher import fetch_public_image_bytes
 # Application configuration
 # -----------------------------
 
-ROOT = Path(__file__).resolve().parents[2]
-TRAINING = ROOT / "DeepfakeBench" / "training"
-XCEPTION_CHECKPOINT = ROOT / "backend/checkpoints/xception_best.pth"
-EFFICIENTNET_CHECKPOINT = ROOT / "backend/checkpoints/effnb4_best.pth"
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+ROOT = BACKEND_DIR.parent
+_ROOT_TRAINING = ROOT / "DeepfakeBench" / "training"
+_VENDOR_TRAINING = BACKEND_DIR / "dfb_vendor" / "training"
+TRAINING = (
+    _ROOT_TRAINING
+    if (_ROOT_TRAINING / "networks" / "xception.py").is_file()
+    else _VENDOR_TRAINING
+)
+XCEPTION_CHECKPOINT = BACKEND_DIR / "checkpoints" / "xception_best.pth"
+EFFICIENTNET_CHECKPOINT = BACKEND_DIR / "checkpoints" / "effnb4_best.pth"
 
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_BATCH_FILES = 30
@@ -136,6 +150,12 @@ def _load_xception_model():
     net.load_state_dict(weights, strict=True)
     return net
 
+
+if is_low_memory_mode():
+    try:
+        torch.set_num_threads(int(os.getenv("CIVICAL_TORCH_THREADS", "2")))
+    except Exception:
+        pass
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = _load_xception_model().to(device)
@@ -1935,10 +1955,10 @@ def api_evaluate_dataset(
 
 @app.get("/api/datasets/{dataset_id}/last-evaluation")
 def api_last_dataset_eval(dataset_id: str):
-    cache_path = DATASETS_DIR / f"{dataset_id}_last_eval.json"
-    if not cache_path.is_file():
+    report = get_last_evaluation_report(dataset_id)
+    if report is None:
         raise HTTPException(status_code=404, detail="No cached evaluation for this dataset yet")
-    return json.loads(cache_path.read_text(encoding="utf-8"))
+    return report
 
 
 # -----------------------------

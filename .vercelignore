@@ -1,0 +1,15 @@
+.venv/
+backend/.venv/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+backend/app/civical_history.db
+backend/test_images/
+backend/test_*.py
+CIVICAL_compact.zip
+CIVICAL_Project_Report.docx
+START_CIVICAL_LIVE.bat
+go_live.ps1
+__pycache__/
+*.pyc
+*.pyo

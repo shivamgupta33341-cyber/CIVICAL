@@ -7,16 +7,18 @@ Populates:
 
 from __future__ import annotations
 
+import gc
 import os
 from pathlib import Path
 import shutil
+import tempfile
 
 import torch
 from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 
-ROOT = Path(__file__).resolve().parents[1]
-DEST_ROOT = ROOT / "backend" / "checkpoints" / "ai_gen_detector"
+BACKEND_DIR = Path(__file__).resolve().parent
+DEST_ROOT = BACKEND_DIR / "checkpoints" / "ai_gen_detector"
 
 MODELS = [
     ("swinv2", "haywoodsloan/ai-image-detector-deploy"),
@@ -27,6 +29,8 @@ MODELS = [
 def main() -> None:
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     DEST_ROOT.mkdir(parents=True, exist_ok=True)
+    hf_tmp = Path(tempfile.gettempdir()) / "civical_hf_dl"
+    os.environ.setdefault("HF_HOME", str(hf_tmp))
 
     for folder_name, model_id in MODELS:
         out_dir = DEST_ROOT / folder_name
@@ -43,6 +47,7 @@ def main() -> None:
         model = AutoModelForImageClassification.from_pretrained(
             model_id,
             dtype=torch.float16,
+            low_cpu_mem_usage=True,
         )
         processor.save_pretrained(str(tmp_dir))
         model.save_pretrained(str(tmp_dir), safe_serialization=True)
@@ -51,6 +56,11 @@ def main() -> None:
             shutil.rmtree(out_dir)
         tmp_dir.rename(out_dir)
         print(f"[OK] Saved {folder_name} -> {out_dir}", flush=True)
+
+        del model, processor
+        gc.collect()
+        if hf_tmp.exists():
+            shutil.rmtree(hf_tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
