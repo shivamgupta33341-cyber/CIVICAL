@@ -35,15 +35,23 @@ from .ai_gen_detector import (
     predict_ai_generated,
     release_process_memory,
 )
-from .calibration import DEFAULT_THRESHOLD, calibrate_prediction
+from .calibration import (
+    DEFAULT_THRESHOLD,
+    EFFICIENTNET_WEIGHT,
+    XCEPTION_WEIGHT,
+    calibrate_prediction,
+)
 from .dataset_service import (
     delete_custom_dataset,
     evaluate_dataset,
+    evaluate_dataset_sample,
+    finalize_dataset_evaluation,
     get_dataset_samples,
     get_last_evaluation_report,
     import_uploaded_files,
     import_zip_dataset,
     list_datasets,
+    plan_dataset_evaluation,
     register_local_folder,
     resolve_sample_file,
 )
@@ -417,20 +425,34 @@ def _extract_faces_mtcnn(
     image: np.ndarray,
     max_faces: int = MAX_FACES,
 ) -> tuple[list[dict[str, Any]], int]:
-    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    h, w = image.shape[:2]
+    detect_scale = min(1.0, 1440.0 / max(h, w))
+    detect_img = (
+        cv2.resize(
+            image,
+            (max(1, int(round(w * detect_scale))), max(1, int(round(h * detect_scale)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        if detect_scale < 1.0
+        else image
+    )
+    rgb = cv2.cvtColor(detect_img, cv2.COLOR_BGR2RGB)
     boxes, confidences, landmarks = mtcnn_detector.detect(rgb, landmarks=True)
     if boxes is None or landmarks is None:
         return [], 0
 
+    inv_scale = (1.0 / detect_scale) if detect_scale < 1.0 else 1.0
     candidates = []
     for box, confidence, points in zip(boxes, confidences, landmarks):
         if confidence is None or not np.isfinite(confidence) or confidence < 0.85:
             continue
-        x1, y1, x2, y2 = box
+        scaled_box = np.asarray(box, dtype=np.float32) * inv_scale
+        scaled_pts = np.asarray(points, dtype=np.float32) * inv_scale
+        x1, y1, x2, y2 = scaled_box
         area = max(0.0, float(x2 - x1)) * max(0.0, float(y2 - y1))
         if area <= 0:
             continue
-        candidates.append((area, box, float(confidence), points))
+        candidates.append((area, scaled_box, float(confidence), scaled_pts))
 
     candidates.sort(key=lambda item: item[0], reverse=True)
     extracted: list[dict[str, Any]] = []
@@ -604,10 +626,12 @@ def _run_face_models(
 
 def _evaluate_single_dataset_image(image_path: Path, detector: str) -> dict[str, Any]:
     """Dataset evaluation callback running both XceptionNet and EfficientNet-B4."""
-    image = cv2.imread(str(image_path))
+    raw_bytes = image_path.read_bytes()
+    image = cv2.imdecode(np.frombuffer(raw_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ValueError("Cannot decode dataset image")
 
+    has_camera_exif = bool(inspect_metadata(raw_bytes).get("has_camera_exif"))
     with inference_lock:
         if detector == "haar":
             faces, _ = _extract_faces_haar(image, max_faces=1)
@@ -643,6 +667,7 @@ def _evaluate_single_dataset_image(image_path: Path, detector: str) -> dict[str,
         "efficientnet_score": e_score,
         "ai_gen_score": ai_gen_score,
         "swinv2_score": swinv2_score,
+        "has_camera_exif": has_camera_exif,
         "face_method": face_method,
     }
 
@@ -696,66 +721,69 @@ def detect_image(file: UploadFile = File(...)):
     data = _read_upload_bytes(file, MAX_UPLOAD)
     image = _validate_image_bytes(data)
 
-    with inference_lock:
-        extracted, total_detected = _extract_faces_haar(image, max_faces=MAX_FACES)
-        if not extracted:
-            raise HTTPException(status_code=422, detail="No face detected")
-
-        results = []
-        for i, item in enumerate(extracted):
-            prediction = analyze_face(item["crop"], with_gradcam=True)
-            cal = calibrate_prediction(xception_pct=prediction["fake_class_percentage"])
-            results.append(
-                {
-                    "face_id": i + 1,
-                    "bounding_box": item["bounding_box"],
-                    "crop_bounds": item["crop_bounds"],
-                    "calibration": cal,
-                    **prediction,
-                }
-            )
-
-    first = results[0]
     try:
-        record_scan(
-            scan_type="image",
-            filename=file.filename or "image",
-            detector="Haar Cascade",
-            model_mode="XceptionNet",
-            fake_score=first["fake_class_percentage"],
-            xception_score=first["fake_class_percentage"],
-            verdict=first["calibration"]["verdict"],
-            confidence=first["calibration"]["confidence"],
-            faces_detected=total_detected,
-            faces_analyzed=len(results),
-            thumbnail=make_thumbnail_data_url(image),
-        )
-    except Exception:
-        pass
+        with inference_lock:
+            extracted, total_detected = _extract_faces_haar(image, max_faces=MAX_FACES)
+            if not extracted:
+                raise HTTPException(status_code=422, detail="No face detected")
 
-    return {
-        "status": "analysis_completed",
-        "model": "DeepfakeBench Xception",
-        "face_detector": "Haar Cascade",
-        "device": str(device),
-        "faces_detected": total_detected,
-        "faces_analyzed": len(results),
-        "analyzed_face": "largest",
-        "fake_class_score": first["fake_class_score"],
-        "fake_class_percentage": first["fake_class_percentage"],
-        "classification": first["calibration"]["verdict"],
-        "calibration": first["calibration"],
-        "faces": results,
-        "note": (
-            "Top-level score represents the largest face. "
-            "Grad-CAM highlights model-relevant regions, not verified manipulation locations."
-        ),
-        "warnings": (
-            [f"Only the largest {MAX_FACES} faces were analyzed."]
-            if total_detected > MAX_FACES
-            else []
-        ),
-    }
+            results = []
+            for i, item in enumerate(extracted):
+                prediction = analyze_face(item["crop"], with_gradcam=True)
+                cal = calibrate_prediction(xception_pct=prediction["fake_class_percentage"])
+                results.append(
+                    {
+                        "face_id": i + 1,
+                        "bounding_box": item["bounding_box"],
+                        "crop_bounds": item["crop_bounds"],
+                        "calibration": cal,
+                        **prediction,
+                    }
+                )
+
+        first = results[0]
+        try:
+            record_scan(
+                scan_type="image",
+                filename=file.filename or "image",
+                detector="Haar Cascade",
+                model_mode="XceptionNet",
+                fake_score=first["fake_class_percentage"],
+                xception_score=first["fake_class_percentage"],
+                verdict=first["calibration"]["verdict"],
+                confidence=first["calibration"]["confidence"],
+                faces_detected=total_detected,
+                faces_analyzed=len(results),
+                thumbnail=make_thumbnail_data_url(image),
+            )
+        except Exception:
+            pass
+
+        return {
+            "status": "analysis_completed",
+            "model": "DeepfakeBench Xception",
+            "face_detector": "Haar Cascade",
+            "device": str(device),
+            "faces_detected": total_detected,
+            "faces_analyzed": len(results),
+            "analyzed_face": "largest",
+            "fake_class_score": first["fake_class_score"],
+            "fake_class_percentage": first["fake_class_percentage"],
+            "classification": first["calibration"]["verdict"],
+            "calibration": first["calibration"],
+            "faces": results,
+            "note": (
+                "Top-level score represents the largest face. "
+                "Grad-CAM highlights model-relevant regions, not verified manipulation locations."
+            ),
+            "warnings": (
+                [f"Only the largest {MAX_FACES} faces were analyzed."]
+                if total_detected > MAX_FACES
+                else []
+            ),
+        }
+    finally:
+        cleanup_low_memory()
 
 
 @app.post("/api/detect/image-mtcnn")
@@ -763,64 +791,67 @@ def detect_image_mtcnn(file: UploadFile = File(...)):
     data = _read_upload_bytes(file, MAX_UPLOAD)
     image = _validate_image_bytes(data)
 
-    with inference_lock:
-        extracted, total_detected = _extract_faces_mtcnn(image, max_faces=2)
-        if total_detected == 0:
-            raise HTTPException(status_code=422, detail="MTCNN found no faces")
-        if not extracted:
-            raise HTTPException(status_code=422, detail="No faces could be aligned")
-
-        results = []
-        for i, item in enumerate(extracted):
-            prediction = analyze_face(item["crop"], with_gradcam=True)
-            cal = calibrate_prediction(xception_pct=prediction["fake_class_percentage"])
-            results.append(
-                {
-                    "face_id": i + 1,
-                    "bounding_box": item["bounding_box"],
-                    "mtcnn_confidence": item["mtcnn_confidence"],
-                    "calibration": cal,
-                    **prediction,
-                }
-            )
-
-    first = results[0]
     try:
-        record_scan(
-            scan_type="image",
-            filename=file.filename or "image",
-            detector="MTCNN",
-            model_mode="XceptionNet",
-            fake_score=first["fake_class_percentage"],
-            xception_score=first["fake_class_percentage"],
-            verdict=first["calibration"]["verdict"],
-            confidence=first["calibration"]["confidence"],
-            faces_detected=total_detected,
-            faces_analyzed=len(results),
-            thumbnail=make_thumbnail_data_url(image),
-        )
-    except Exception:
-        pass
+        with inference_lock:
+            extracted, total_detected = _extract_faces_mtcnn(image, max_faces=2)
+            if total_detected == 0:
+                raise HTTPException(status_code=422, detail="MTCNN found no faces")
+            if not extracted:
+                raise HTTPException(status_code=422, detail="No faces could be aligned")
 
-    return {
-        "status": "analysis_completed",
-        "model": "DeepfakeBench Xception",
-        "face_detector": "MTCNN",
-        "alignment": "five_landmarks",
-        "device": str(device),
-        "faces_detected": total_detected,
-        "faces_analyzed": len(results),
-        "analyzed_face": "largest",
-        "fake_class_score": first["fake_class_score"],
-        "fake_class_percentage": first["fake_class_percentage"],
-        "classification": first["calibration"]["verdict"],
-        "calibration": first["calibration"],
-        "faces": results,
-        "note": (
-            "Top-level score describes the largest analyzed face using 5-landmark MTCNN alignment. "
-            "Grad-CAM explains model attention, not proven manipulation locations."
-        ),
-    }
+            results = []
+            for i, item in enumerate(extracted):
+                prediction = analyze_face(item["crop"], with_gradcam=True)
+                cal = calibrate_prediction(xception_pct=prediction["fake_class_percentage"])
+                results.append(
+                    {
+                        "face_id": i + 1,
+                        "bounding_box": item["bounding_box"],
+                        "mtcnn_confidence": item["mtcnn_confidence"],
+                        "calibration": cal,
+                        **prediction,
+                    }
+                )
+
+        first = results[0]
+        try:
+            record_scan(
+                scan_type="image",
+                filename=file.filename or "image",
+                detector="MTCNN",
+                model_mode="XceptionNet",
+                fake_score=first["fake_class_percentage"],
+                xception_score=first["fake_class_percentage"],
+                verdict=first["calibration"]["verdict"],
+                confidence=first["calibration"]["confidence"],
+                faces_detected=total_detected,
+                faces_analyzed=len(results),
+                thumbnail=make_thumbnail_data_url(image),
+            )
+        except Exception:
+            pass
+
+        return {
+            "status": "analysis_completed",
+            "model": "DeepfakeBench Xception",
+            "face_detector": "MTCNN",
+            "alignment": "five_landmarks",
+            "device": str(device),
+            "faces_detected": total_detected,
+            "faces_analyzed": len(results),
+            "analyzed_face": "largest",
+            "fake_class_score": first["fake_class_score"],
+            "fake_class_percentage": first["fake_class_percentage"],
+            "classification": first["calibration"]["verdict"],
+            "calibration": first["calibration"],
+            "faces": results,
+            "note": (
+                "Top-level score describes the largest analyzed face using 5-landmark MTCNN alignment. "
+                "Grad-CAM explains model attention, not proven manipulation locations."
+            ),
+        }
+    finally:
+        cleanup_low_memory()
 
 
 @app.post("/api/compare/image")
@@ -830,75 +861,79 @@ def compare_image_models(file: UploadFile = File(...)):
     evidence_sha256 = hashlib.sha256(data).hexdigest()
     analyzed_at_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
-    with inference_lock:
-        extracted, total_detected = _extract_faces_mtcnn(image, max_faces=2)
-        if total_detected == 0:
-            raise HTTPException(status_code=422, detail="No faces detected")
-        if not extracted:
-            raise HTTPException(status_code=422, detail="No face could be aligned and analyzed")
-
-        results = []
-        for i, item in enumerate(extracted):
-            aligned_face = item["crop"]
-            xception = analyze_face(aligned_face, with_gradcam=True)
-            eff = analyze_efficientnet_face(aligned_face, with_gradcam=True)
-            cal = calibrate_prediction(
-                xception_pct=xception["fake_class_percentage"],
-                efficientnet_pct=eff["fake_class_percentage"],
-            )
-            results.append(
-                {
-                    "face_id": i + 1,
-                    "xception_fake_percentage": xception["fake_class_percentage"],
-                    "efficientnet_fake_percentage": eff["fake_class_percentage"],
-                    "ensemble_fake_percentage": cal["ensemble_fake_percentage"],
-                    "calibration": cal,
-                    "aligned_face": encode_png(aligned_face),
-                    "xception_gradcam_overlay": xception["gradcam_overlay"],
-                    "efficientnet_gradcam_overlay": eff["gradcam_overlay"],
-                }
-            )
-
-    annotated_image = _render_annotated_overview(image, extracted, results)
-    first = results[0]
     try:
-        record_scan(
-            scan_type="compare",
-            filename=file.filename or "image",
-            detector="MTCNN",
-            model_mode="Dual Ensemble",
-            fake_score=first["ensemble_fake_percentage"],
-            xception_score=first["xception_fake_percentage"],
-            efficientnet_score=first["efficientnet_fake_percentage"],
-            verdict=first["calibration"]["verdict"],
-            confidence=first["calibration"]["confidence"],
-            faces_detected=total_detected,
-            faces_analyzed=len(results),
-            thumbnail=make_thumbnail_data_url(image),
-        )
-    except Exception:
-        pass
+        with inference_lock:
+            extracted, total_detected = _extract_faces_mtcnn(image, max_faces=2)
+            if total_detected == 0:
+                raise HTTPException(status_code=422, detail="No faces detected")
+            if not extracted:
+                raise HTTPException(status_code=422, detail="No face could be aligned and analyzed")
 
-    cleanup_low_memory()
-    return {
-        "status": "analysis_completed",
-        "models": ["DeepfakeBench Xception", "DeepfakeBench EfficientNet-B4"],
-        "face_detector": "MTCNN",
-        "device": str(device),
-        "faces_detected": total_detected,
-        "faces_analyzed": len(results),
-        "classification": first["calibration"]["verdict"],
-        "calibration": first["calibration"],
-        "annotated_image": annotated_image,
-        "evidence_sha256": evidence_sha256,
-        "analyzed_at_utc": analyzed_at_utc,
-        "faces": results,
-        "note": (
-            "Both models analyzed identical aligned face crops. "
-            "Ensemble calibration combines XceptionNet (55%) and EfficientNet-B4 (45%) "
-            "with an uncertainty band around the decision threshold."
-        ),
-    }
+            results = []
+            for i, item in enumerate(extracted):
+                aligned_face = item["crop"]
+                xception = analyze_face(aligned_face, with_gradcam=True)
+                eff = analyze_efficientnet_face(aligned_face, with_gradcam=True)
+                cal = calibrate_prediction(
+                    xception_pct=xception["fake_class_percentage"],
+                    efficientnet_pct=eff["fake_class_percentage"],
+                )
+                results.append(
+                    {
+                        "face_id": i + 1,
+                        "xception_fake_percentage": xception["fake_class_percentage"],
+                        "efficientnet_fake_percentage": eff["fake_class_percentage"],
+                        "ensemble_fake_percentage": cal["ensemble_fake_percentage"],
+                        "calibration": cal,
+                        "aligned_face": encode_png(aligned_face),
+                        "xception_gradcam_overlay": xception["gradcam_overlay"],
+                        "efficientnet_gradcam_overlay": eff["gradcam_overlay"],
+                    }
+                )
+
+        annotated_image = _render_annotated_overview(image, extracted, results)
+        first = results[0]
+        try:
+            record_scan(
+                scan_type="compare",
+                filename=file.filename or "image",
+                detector="MTCNN",
+                model_mode="Dual Ensemble",
+                fake_score=first["ensemble_fake_percentage"],
+                xception_score=first["xception_fake_percentage"],
+                efficientnet_score=first["efficientnet_fake_percentage"],
+                verdict=first["calibration"]["verdict"],
+                confidence=first["calibration"]["confidence"],
+                faces_detected=total_detected,
+                faces_analyzed=len(results),
+                thumbnail=make_thumbnail_data_url(image),
+            )
+        except Exception:
+            pass
+
+        xw_pct = round(XCEPTION_WEIGHT * 100)
+        ew_pct = round(EFFICIENTNET_WEIGHT * 100)
+        return {
+            "status": "analysis_completed",
+            "models": ["DeepfakeBench Xception", "DeepfakeBench EfficientNet-B4"],
+            "face_detector": "MTCNN",
+            "device": str(device),
+            "faces_detected": total_detected,
+            "faces_analyzed": len(results),
+            "classification": first["calibration"]["verdict"],
+            "calibration": first["calibration"],
+            "annotated_image": annotated_image,
+            "evidence_sha256": evidence_sha256,
+            "analyzed_at_utc": analyzed_at_utc,
+            "faces": results,
+            "note": (
+                "Both models analyzed identical aligned face crops. "
+                f"Ensemble calibration combines XceptionNet ({xw_pct}%) and EfficientNet-B4 ({ew_pct}%) "
+                "with an uncertainty band around the decision threshold."
+            ),
+        }
+    finally:
+        cleanup_low_memory()
 
 
 # -----------------------------
@@ -1385,37 +1420,39 @@ def robustness_test_endpoint(
     detector_norm = "haar" if detector.lower() == "haar" else "mtcnn"
     threshold = max(5.0, min(95.0, float(threshold)))
 
-    with inference_lock:
-        if detector_norm == "haar":
-            extracted, _ = _extract_faces_haar(image, max_faces=1)
-        else:
-            extracted, _ = _extract_faces_mtcnn(image, max_faces=1)
+    try:
+        with inference_lock:
+            if detector_norm == "haar":
+                extracted, _ = _extract_faces_haar(image, max_faces=1)
+            else:
+                extracted, _ = _extract_faces_mtcnn(image, max_faces=1)
 
-        if not extracted:
-            raise HTTPException(
-                status_code=422,
-                detail="No face detected for robustness stress test.",
+            if not extracted:
+                raise HTTPException(
+                    status_code=422,
+                    detail="No face detected for robustness stress test.",
+                )
+
+            primary_crop = extracted[0]["crop"]
+
+            def score_fn(variant_crop: np.ndarray) -> tuple[float, float]:
+                x_res = analyze_face(variant_crop, with_gradcam=False)
+                e_pct = predict_efficientnet(variant_crop)
+                return float(x_res["fake_class_percentage"]), float(e_pct)
+
+            suite = run_robustness_suite(
+                primary_crop, score_fn=score_fn, threshold=threshold
             )
 
-        primary_crop = extracted[0]["crop"]
-
-        def score_fn(variant_crop: np.ndarray) -> tuple[float, float]:
-            x_res = analyze_face(variant_crop, with_gradcam=False)
-            e_pct = predict_efficientnet(variant_crop)
-            return float(x_res["fake_class_percentage"]), float(e_pct)
-
-        suite = run_robustness_suite(
-            primary_crop, score_fn=score_fn, threshold=threshold
-        )
-
-    cleanup_low_memory()
-    return {
-        "status": "robustness_completed",
-        "filename": file.filename or "image",
-        "detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
-        "evidence_sha256": hashlib.sha256(data).hexdigest(),
-        **suite,
-    }
+        return {
+            "status": "robustness_completed",
+            "filename": file.filename or "image",
+            "detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
+            "evidence_sha256": hashlib.sha256(data).hexdigest(),
+            **suite,
+        }
+    finally:
+        cleanup_low_memory()
 
 
 # -----------------------------
@@ -1595,6 +1632,9 @@ def detect_batch(
                     "verdict": "Error",
                 }
             )
+        finally:
+            if is_low_memory_mode():
+                cleanup_low_memory()
 
     mean_score = round(float(np.mean(valid_scores)), 2) if valid_scores else None
     if do_save and items:
@@ -1671,188 +1711,202 @@ def detect_video(
     peak_candidate: tuple[float, np.ndarray, int, float] | None = None
     first_thumb: str | None = None
 
-    with tempfile.TemporaryDirectory() as temp_dir:
-        video_path = Path(temp_dir) / "input.mp4"
-        video_path.write_bytes(data)
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            video_path = Path(temp_dir) / "input.mp4"
+            video_path.write_bytes(data)
 
-        cap = cv2.VideoCapture(str(video_path))
-        try:
-            if not cap.isOpened():
-                raise HTTPException(status_code=422, detail="Cannot open video. Check its codec.")
+            cap = cv2.VideoCapture(str(video_path))
+            try:
+                if not cap.isOpened():
+                    raise HTTPException(status_code=422, detail="Cannot open video. Check its codec.")
 
-            fps = float(cap.get(cv2.CAP_PROP_FPS))
-            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            if not np.isfinite(fps) or fps <= 0 or frame_count <= 0:
-                raise HTTPException(status_code=422, detail="Invalid video frame rate or duration.")
+                fps = float(cap.get(cv2.CAP_PROP_FPS))
+                frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                if not np.isfinite(fps) or fps <= 0 or frame_count <= 0:
+                    raise HTTPException(status_code=422, detail="Invalid video frame rate or duration.")
 
-            duration = frame_count / fps
-            if duration > MAX_VIDEO_SECONDS:
-                raise HTTPException(status_code=413, detail="Video must be 20 seconds or shorter.")
+                duration = frame_count / fps
+                if duration > MAX_VIDEO_SECONDS:
+                    raise HTTPException(status_code=413, detail="Video must be 20 seconds or shorter.")
 
-            actual_samples = min(requested_samples, frame_count)
-            indices = np.linspace(0, frame_count - 1, num=actual_samples, dtype=int).tolist()
+                actual_samples = min(requested_samples, frame_count)
+                indices = np.linspace(0, frame_count - 1, num=actual_samples, dtype=int).tolist()
 
-            for frame_index in indices:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
-                success, frame = cap.read()
-                if not success or frame is None:
-                    continue
-                if frame.shape[0] * frame.shape[1] > 2073600:
-                    raise HTTPException(status_code=413, detail="Maximum supported resolution is 1080p.")
-                if first_thumb is None:
-                    first_thumb = make_thumbnail_data_url(frame)
-
-                timestamp = round(frame_index / fps, 2)
-
-                with inference_lock:
-                    if detector_norm == "mtcnn":
-                        extracted, total_detected = _extract_faces_mtcnn(frame, max_faces=1)
-                    else:
-                        extracted, total_detected = _extract_faces_haar(frame, max_faces=1)
-
-                    if not extracted:
-                        frame_results.append(
-                            {
-                                "frame_index": int(frame_index),
-                                "time_seconds": timestamp,
-                                "faces_detected": 0,
-                                "fake_class_percentage": None,
-                                "xception_fake_percentage": None,
-                                "efficientnet_fake_percentage": None,
-                                "status": "no_face",
-                            }
-                        )
+                for frame_index in indices:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
+                    success, frame = cap.read()
+                    if not success or frame is None:
                         continue
+                    fh, fw = frame.shape[:2]
+                    if fh * fw > 16_000_000:
+                        raise HTTPException(status_code=413, detail="Video frame resolution too large.")
+                    if max(fh, fw) > 1280:
+                        vscale = 1280.0 / max(fh, fw)
+                        frame = cv2.resize(
+                            frame,
+                            (max(1, int(round(fw * vscale))), max(1, int(round(fh * vscale)))),
+                            interpolation=cv2.INTER_AREA,
+                        )
+                    if first_thumb is None:
+                        first_thumb = make_thumbnail_data_url(frame)
 
-                    face_item = extracted[0]
-                    crop = face_item["crop"]
-                    pred = _run_face_models(
-                        crop,
-                        model_mode=mode_norm,
-                        threshold=threshold,
-                        with_gradcam=False,
+                    timestamp = round(frame_index / fps, 2)
+
+                    with inference_lock:
+                        if detector_norm == "mtcnn":
+                            extracted, total_detected = _extract_faces_mtcnn(frame, max_faces=1)
+                        else:
+                            extracted, total_detected = _extract_faces_haar(frame, max_faces=1)
+
+                        if not extracted:
+                            frame_results.append(
+                                {
+                                    "frame_index": int(frame_index),
+                                    "time_seconds": timestamp,
+                                    "faces_detected": 0,
+                                    "fake_class_percentage": None,
+                                    "xception_fake_percentage": None,
+                                    "efficientnet_fake_percentage": None,
+                                    "status": "no_face",
+                                }
+                            )
+                            continue
+
+                        face_item = extracted[0]
+                        crop = face_item["crop"]
+                        pred = _run_face_models(
+                            crop,
+                            model_mode=mode_norm,
+                            threshold=threshold,
+                            with_gradcam=False,
+                        )
+
+                    x_pct = pred["xception_fake_percentage"]
+                    e_pct = pred["efficientnet_fake_percentage"]
+                    pct = pred["fake_class_percentage"]
+
+                    valid_scores.append(pct)
+                    if x_pct is not None:
+                        xception_scores.append(x_pct)
+                    if e_pct is not None:
+                        efficientnet_scores.append(e_pct)
+
+                    if peak_candidate is None or pct > peak_candidate[0]:
+                        peak_candidate = (pct, crop.copy(), int(frame_index), timestamp)
+
+                    bx, by, bw, bh = [int(round(v)) for v in face_item["bounding_box"]]
+                    annotated = frame.copy()
+                    cv2.rectangle(annotated, (bx, by), (bx + bw, by + bh), (255, 200, 0), 2)
+
+                    preview_width = min(440, annotated.shape[1])
+                    scale = preview_width / annotated.shape[1]
+                    preview_height = max(1, int(annotated.shape[0] * scale))
+                    thumbnail = cv2.resize(annotated, (preview_width, preview_height))
+
+                    frame_results.append(
+                        {
+                            "frame_index": int(frame_index),
+                            "time_seconds": timestamp,
+                            "faces_detected": total_detected,
+                            "fake_class_percentage": pct,
+                            "xception_fake_percentage": x_pct,
+                            "efficientnet_fake_percentage": e_pct,
+                            "status": "analyzed",
+                            "preview": encode_jpeg(thumbnail, quality=84),
+                        }
                     )
+            finally:
+                cap.release()
 
-                x_pct = pred["xception_fake_percentage"]
-                e_pct = pred["efficientnet_fake_percentage"]
-                pct = pred["fake_class_percentage"]
+        if not valid_scores:
+            raise HTTPException(
+                status_code=422,
+                detail="No analyzable faces found in sampled frames. Try a clearer video or MTCNN mode.",
+            )
 
-                valid_scores.append(pct)
-                if x_pct is not None:
-                    xception_scores.append(x_pct)
-                if e_pct is not None:
-                    efficientnet_scores.append(e_pct)
-
-                if peak_candidate is None or pct > peak_candidate[0]:
-                    peak_candidate = (pct, crop.copy(), int(frame_index), timestamp)
-
-                bx, by, bw, bh = [int(round(v)) for v in face_item["bounding_box"]]
-                annotated = frame.copy()
-                cv2.rectangle(annotated, (bx, by), (bx + bw, by + bh), (255, 200, 0), 2)
-
-                preview_width = min(440, annotated.shape[1])
-                scale = preview_width / annotated.shape[1]
-                preview_height = max(1, int(annotated.shape[0] * scale))
-                thumbnail = cv2.resize(annotated, (preview_width, preview_height))
-
-                frame_results.append(
-                    {
-                        "frame_index": int(frame_index),
-                        "time_seconds": timestamp,
-                        "faces_detected": total_detected,
-                        "fake_class_percentage": pct,
-                        "xception_fake_percentage": x_pct,
-                        "efficientnet_fake_percentage": e_pct,
-                        "status": "analyzed",
-                        "preview": encode_jpeg(thumbnail, quality=84),
-                    }
-                )
-        finally:
-            cap.release()
-
-    if not valid_scores:
-        raise HTTPException(
-            status_code=422,
-            detail="No analyzable faces found in sampled frames. Try a clearer video or MTCNN mode.",
+        clip_x = round(float(np.mean(xception_scores)), 2) if xception_scores else None
+        clip_e = round(float(np.mean(efficientnet_scores)), 2) if efficientnet_scores else None
+        cal = calibrate_prediction(
+            xception_pct=clip_x,
+            efficientnet_pct=clip_e,
+            threshold=threshold,
         )
+        clip_pct = cal["ensemble_fake_percentage"]
 
-    clip_x = round(float(np.mean(xception_scores)), 2) if xception_scores else None
-    clip_e = round(float(np.mean(efficientnet_scores)), 2) if efficientnet_scores else None
-    cal = calibrate_prediction(x_pct := clip_x, e_pct := clip_e, threshold=threshold)
-    clip_pct = cal["ensemble_fake_percentage"]
+        peak_gradcam = None
+        if peak_candidate is not None:
+            _, peak_crop, peak_idx, peak_ts = peak_candidate
+            with inference_lock:
+                peak_res = _run_face_models(
+                    peak_crop, model_mode=mode_norm, threshold=threshold, with_gradcam=True
+                )
+            peak_gradcam = {
+                "frame_index": peak_idx,
+                "time_seconds": peak_ts,
+                "fake_class_percentage": peak_res["fake_class_percentage"],
+                "original_face": peak_res["original_face"],
+                "gradcam_overlay": peak_res["gradcam_overlay"],
+                "heatmap": peak_res["heatmap"],
+            }
 
-    peak_gradcam = None
-    if peak_candidate is not None:
-        _, peak_crop, peak_idx, peak_ts = peak_candidate
-        with inference_lock:
-            peak_res = _run_face_models(
-                peak_crop, model_mode=mode_norm, threshold=threshold, with_gradcam=True
-            )
-        peak_gradcam = {
-            "frame_index": peak_idx,
-            "time_seconds": peak_ts,
-            "fake_class_percentage": peak_res["fake_class_percentage"],
-            "original_face": peak_res["original_face"],
-            "gradcam_overlay": peak_res["gradcam_overlay"],
-            "heatmap": peak_res["heatmap"],
+        model_label = {
+            "xception": "DeepfakeBench Xception",
+            "efficientnet": "DeepfakeBench EfficientNet-B4",
+            "ensemble": "Dual-Model Ensemble (XceptionNet + EfficientNet-B4)",
+        }[mode_norm]
+
+        if do_save:
+            try:
+                record_scan(
+                    scan_type="video",
+                    filename=file.filename or "video.mp4",
+                    detector="MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
+                    model_mode=model_label,
+                    fake_score=clip_pct,
+                    xception_score=clip_x,
+                    efficientnet_score=clip_e,
+                    verdict=cal["verdict"],
+                    confidence=cal["confidence"],
+                    faces_analyzed=len(valid_scores),
+                    thumbnail=first_thumb,
+                    details={
+                        "duration_seconds": round(duration, 2),
+                        "frames_sampled": len(indices),
+                        "frames_analyzed": len(valid_scores),
+                    },
+                )
+            except Exception:
+                pass
+
+        return {
+            "status": "analysis_completed",
+            "media_type": "video",
+            "model": model_label,
+            "model_mode": mode_norm,
+            "face_detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
+            "device": str(device),
+            "evidence_sha256": hashlib.sha256(data).hexdigest(),
+            "analyzed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "duration_seconds": round(duration, 2),
+            "frames_sampled": len(indices),
+            "frames_analyzed": len(valid_scores),
+            "clip_fake_class_score": round(clip_pct / 100.0, 4),
+            "clip_fake_class_percentage": clip_pct,
+            "xception_clip_percentage": clip_x,
+            "efficientnet_clip_percentage": clip_e,
+            "classification": cal["verdict"],
+            "calibration": cal,
+            "peak_frame_gradcam": peak_gradcam,
+            "processing_time_seconds": round(time.perf_counter() - start_time, 2),
+            "frame_results": frame_results,
+            "note": (
+                "Clip-level verdict aggregates sampled frames containing detected faces. "
+                "Grad-CAM is generated on the peak suspicious frame. No temporal recurrent model is used."
+            ),
         }
-
-    model_label = {
-        "xception": "DeepfakeBench Xception",
-        "efficientnet": "DeepfakeBench EfficientNet-B4",
-        "ensemble": "Dual-Model Ensemble (XceptionNet + EfficientNet-B4)",
-    }[mode_norm]
-
-    if do_save:
-        try:
-            record_scan(
-                scan_type="video",
-                filename=file.filename or "video.mp4",
-                detector="MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
-                model_mode=model_label,
-                fake_score=clip_pct,
-                xception_score=x_pct,
-                efficientnet_score=e_pct,
-                verdict=cal["verdict"],
-                confidence=cal["confidence"],
-                faces_analyzed=len(valid_scores),
-                thumbnail=first_thumb,
-                details={
-                    "duration_seconds": round(duration, 2),
-                    "frames_sampled": len(indices),
-                    "frames_analyzed": len(valid_scores),
-                },
-            )
-        except Exception:
-            pass
-
-    cleanup_low_memory()
-    return {
-        "status": "analysis_completed",
-        "media_type": "video",
-        "model": model_label,
-        "model_mode": mode_norm,
-        "face_detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
-        "device": str(device),
-        "evidence_sha256": hashlib.sha256(data).hexdigest(),
-        "analyzed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "duration_seconds": round(duration, 2),
-        "frames_sampled": len(indices),
-        "frames_analyzed": len(valid_scores),
-        "clip_fake_class_score": round(clip_pct / 100.0, 4),
-        "clip_fake_class_percentage": clip_pct,
-        "xception_clip_percentage": clip_x,
-        "efficientnet_clip_percentage": clip_e,
-        "classification": cal["verdict"],
-        "calibration": cal,
-        "peak_frame_gradcam": peak_gradcam,
-        "processing_time_seconds": round(time.perf_counter() - start_time, 2),
-        "frame_results": frame_results,
-        "note": (
-            "Clip-level verdict aggregates sampled frames containing detected faces. "
-            "Grad-CAM is generated on the peak suspicious frame. No temporal recurrent model is used."
-        ),
-    }
+    finally:
+        cleanup_low_memory()
 
 
 # -----------------------------
@@ -1966,6 +2020,105 @@ def api_delete_dataset(dataset_id: str):
     return {"status": "deleted", "dataset_id": dataset_id}
 
 
+def _save_dataset_eval_history(
+    dataset_id: str,
+    detector_norm: str,
+    threshold: float,
+    report: dict[str, Any],
+) -> None:
+    try:
+        ens_metrics = report["models"]["Dual Ensemble"]
+        record_scan(
+            scan_type="dataset_eval",
+            filename=f"Dataset: {report['dataset_name']}",
+            detector="MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
+            model_mode="Dual Ensemble Evaluation",
+            fake_score=round(ens_metrics["accuracy"] * 100.0, 2),
+            xception_score=round(report["models"]["XceptionNet"]["accuracy"] * 100.0, 2),
+            efficientnet_score=round(report["models"]["EfficientNet-B4"]["accuracy"] * 100.0, 2),
+            verdict=f"Acc {(ens_metrics['accuracy'] * 100.0):.1f}%",
+            confidence=f"AUC {ens_metrics['roc_auc']}" if ens_metrics["roc_auc"] is not None else "N/A",
+            faces_analyzed=report["samples_evaluated"],
+            details={
+                "dataset_id": dataset_id,
+                "threshold": threshold,
+                "f1": ens_metrics["f1_score"],
+            },
+        )
+    except Exception:
+        pass
+
+
+class FinalizeDatasetEvalRequest(BaseModel):
+    detector: str = "mtcnn"
+    threshold: float = DEFAULT_THRESHOLD
+    samples_requested: int | None = None
+    save_history: bool = True
+    predictions: list[dict[str, Any]]
+
+
+@app.post("/api/datasets/{dataset_id}/evaluate-plan")
+def api_evaluate_dataset_plan(
+    dataset_id: str,
+    sample_limit: int = Form(20),
+):
+    sample_limit = max(0, min(500, int(sample_limit)))
+    try:
+        return plan_dataset_evaluation(dataset_id, sample_limit=sample_limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/datasets/{dataset_id}/evaluate-sample")
+def api_evaluate_dataset_sample(
+    dataset_id: str,
+    sample_id: str = Form(...),
+    detector: str = Form("mtcnn"),
+    threshold: float = Form(DEFAULT_THRESHOLD),
+):
+    detector_norm = "haar" if detector.lower() == "haar" else "mtcnn"
+    threshold = max(5.0, min(95.0, float(threshold)))
+    try:
+        return evaluate_dataset_sample(
+            dataset_id,
+            sample_id,
+            predict_fn=_evaluate_single_dataset_image,
+            detector=detector_norm,
+            threshold=threshold,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        cleanup_low_memory()
+
+
+@app.post("/api/datasets/{dataset_id}/finalize-evaluation")
+def api_finalize_dataset_evaluation(
+    dataset_id: str,
+    body: FinalizeDatasetEvalRequest,
+):
+    detector_norm = "haar" if body.detector.lower() == "haar" else "mtcnn"
+    threshold = max(5.0, min(95.0, float(body.threshold)))
+    try:
+        report = finalize_dataset_evaluation(
+            dataset_id,
+            body.predictions,
+            detector=detector_norm,
+            threshold=threshold,
+            samples_requested=body.samples_requested,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if body.save_history:
+        _save_dataset_eval_history(dataset_id, detector_norm, threshold, report)
+    return report
+
+
 @app.post("/api/datasets/{dataset_id}/evaluate")
 def api_evaluate_dataset(
     dataset_id: str,
@@ -1995,27 +2148,7 @@ def api_evaluate_dataset(
         cleanup_low_memory()
 
     if do_save:
-        try:
-            ens_metrics = report["models"]["Dual Ensemble"]
-            record_scan(
-                scan_type="dataset_eval",
-                filename=f"Dataset: {report['dataset_name']}",
-                detector="MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
-                model_mode="Dual Ensemble Evaluation",
-                fake_score=round(ens_metrics["accuracy"] * 100.0, 2),
-                xception_score=round(report["models"]["XceptionNet"]["accuracy"] * 100.0, 2),
-                efficientnet_score=round(report["models"]["EfficientNet-B4"]["accuracy"] * 100.0, 2),
-                verdict=f"Acc {(ens_metrics['accuracy'] * 100.0):.1f}%",
-                confidence=f"AUC {ens_metrics['roc_auc']}" if ens_metrics["roc_auc"] is not None else "N/A",
-                faces_analyzed=report["samples_evaluated"],
-                details={
-                    "dataset_id": dataset_id,
-                    "threshold": threshold,
-                    "f1": ens_metrics["f1_score"],
-                },
-            )
-        except Exception:
-            pass
+        _save_dataset_eval_history(dataset_id, detector_norm, threshold, report)
 
     return report
 

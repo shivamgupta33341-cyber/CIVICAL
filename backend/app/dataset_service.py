@@ -603,37 +603,135 @@ def _compute_binary_metrics(
     }
 
 
-def evaluate_dataset(
+def _select_eval_rows(ds: dict[str, Any], sample_limit: int) -> list[dict[str, Any]]:
+    rows = ds["_rows"]
+    reals = [r for r in rows if r["category"] == "real"]
+    fakes = [r for r in rows if r["category"] == "fake"]
+    if not sample_limit or sample_limit <= 0:
+        return reals + fakes
+
+    half = max(1, sample_limit // 2)
+
+    def even_pick(items: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
+        if len(items) <= k:
+            return items
+        step = len(items) / k
+        return [items[int(i * step)] for i in range(k)]
+
+    return even_pick(reals, half) + even_pick(fakes, half)
+
+
+def _evaluate_row(
     dataset_id: str,
+    row: dict[str, Any],
     *,
     predict_fn: Callable[[Path, str], dict[str, Any]],
-    sample_limit: int = 40,
+    detector: str,
+    threshold: float,
+) -> dict[str, Any]:
+    try:
+        pred = predict_fn(row["abs_path"], detector)
+        x_score = float(pred["xception_score"])
+        e_score = float(pred["efficientnet_score"])
+        raw_ai = pred.get("ai_gen_score")
+        ai_score = float(raw_ai) if raw_ai is not None else None
+        raw_swin = pred.get("swinv2_score")
+        swin_score = float(raw_swin) if raw_swin is not None else None
+        has_camera_exif = bool(pred.get("has_camera_exif", False))
+        cal = calibrate_prediction(
+            x_score,
+            e_score,
+            threshold=threshold,
+            ai_gen_pct=ai_score,
+            swinv2_pct=swin_score,
+            has_camera_exif=has_camera_exif,
+        )
+        ens_score = float(cal["ensemble_fake_percentage"])
+        return {
+            "sample_id": row["sample_id"],
+            "category": row["category"],
+            "true_label": int(row["label"]),
+            "subtype": row["subtype"],
+            "image_url": f"/api/datasets/{dataset_id}/image/{row['sample_id']}",
+            "xception_score": round(x_score, 2),
+            "efficientnet_score": round(e_score, 2),
+            "ai_gen_score": round(ai_score, 2) if ai_score is not None else None,
+            "swinv2_score": round(swin_score, 2) if swin_score is not None else None,
+            "has_camera_exif": has_camera_exif,
+            "ensemble_score": round(ens_score, 2),
+            "predicted_label": 1 if ens_score >= threshold else 0,
+            "verdict": cal["verdict"],
+            "threat_source": cal.get("threat_source"),
+            "correct": (1 if ens_score >= threshold else 0) == int(row["label"]),
+            "face_method": pred.get("face_method", detector),
+            "status": "ok",
+        }
+    except Exception as exc:
+        return {
+            "sample_id": row["sample_id"],
+            "category": row["category"],
+            "true_label": int(row["label"]),
+            "subtype": row["subtype"],
+            "image_url": f"/api/datasets/{dataset_id}/image/{row['sample_id']}",
+            "status": "skipped",
+            "error": str(exc)[:140],
+        }
+
+
+def plan_dataset_evaluation(dataset_id: str, sample_limit: int = 20) -> dict[str, Any]:
+    """Return balanced sample IDs for incremental browser-driven evaluation."""
+    all_ds = list_datasets_internal()
+    ds = all_ds.get(dataset_id)
+    if not ds:
+        raise KeyError(f"Dataset '{dataset_id}' not found")
+    selected = _select_eval_rows(ds, sample_limit)
+    return {
+        "dataset_id": dataset_id,
+        "dataset_name": ds["name"],
+        "samples_requested": len(selected),
+        "sample_ids": [r["sample_id"] for r in selected],
+    }
+
+
+def evaluate_dataset_sample(
+    dataset_id: str,
+    sample_id: str,
+    *,
+    predict_fn: Callable[[Path, str], dict[str, Any]],
     detector: str = "mtcnn",
     threshold: float = 50.0,
 ) -> dict[str, Any]:
-    """Run live dual-model evaluation over a balanced subset (or all) of a dataset."""
+    """Evaluate a single sample from a registered dataset."""
+    all_ds = list_datasets_internal()
+    ds = all_ds.get(dataset_id)
+    if not ds:
+        raise KeyError(f"Dataset '{dataset_id}' not found")
+    row = next((r for r in ds["_rows"] if r["sample_id"] == sample_id), None)
+    if not row:
+        raise KeyError(f"Sample '{sample_id}' not found in '{dataset_id}'")
+    return _evaluate_row(
+        dataset_id,
+        row,
+        predict_fn=predict_fn,
+        detector=detector,
+        threshold=threshold,
+    )
+
+
+def finalize_dataset_evaluation(
+    dataset_id: str,
+    predictions: list[dict[str, Any]],
+    *,
+    detector: str = "mtcnn",
+    threshold: float = 50.0,
+    samples_requested: int | None = None,
+) -> dict[str, Any]:
+    """Aggregate prediction rows into metrics, ROC curves, and cache the report."""
     all_ds = list_datasets_internal()
     ds = all_ds.get(dataset_id)
     if not ds:
         raise KeyError(f"Dataset '{dataset_id}' not found")
 
-    rows = ds["_rows"]
-    reals = [r for r in rows if r["category"] == "real"]
-    fakes = [r for r in rows if r["category"] == "fake"]
-
-    if sample_limit and sample_limit > 0:
-        half = max(1, sample_limit // 2)
-        def even_pick(items: list[dict[str, Any]], k: int) -> list[dict[str, Any]]:
-            if len(items) <= k:
-                return items
-            step = len(items) / k
-            return [items[int(i * step)] for i in range(k)]
-
-        selected = even_pick(reals, half) + even_pick(fakes, half)
-    else:
-        selected = reals + fakes
-
-    predictions: list[dict[str, Any]] = []
     valid_true: list[int] = []
     valid_x: list[float] = []
     valid_e: list[float] = []
@@ -641,63 +739,16 @@ def evaluate_dataset(
     valid_ens: list[float] = []
     skipped = 0
 
-    for row in selected:
-        try:
-            pred = predict_fn(row["abs_path"], detector)
-            x_score = float(pred["xception_score"])
-            e_score = float(pred["efficientnet_score"])
-            raw_ai = pred.get("ai_gen_score")
-            ai_score = float(raw_ai) if raw_ai is not None else None
-            raw_swin = pred.get("swinv2_score")
-            swin_score = float(raw_swin) if raw_swin is not None else None
-            cal = calibrate_prediction(
-                x_score,
-                e_score,
-                threshold=threshold,
-                ai_gen_pct=ai_score,
-                swinv2_pct=swin_score,
-            )
-            ens_score = float(cal["ensemble_fake_percentage"])
-
-            valid_true.append(int(row["label"]))
-            valid_x.append(x_score)
-            valid_e.append(e_score)
-            if ai_score is not None:
-                valid_ai.append(ai_score)
-            valid_ens.append(ens_score)
-
-            predictions.append(
-                {
-                    "sample_id": row["sample_id"],
-                    "category": row["category"],
-                    "true_label": int(row["label"]),
-                    "subtype": row["subtype"],
-                    "image_url": f"/api/datasets/{dataset_id}/image/{row['sample_id']}",
-                    "xception_score": round(x_score, 2),
-                    "efficientnet_score": round(e_score, 2),
-                    "ai_gen_score": round(ai_score, 2) if ai_score is not None else None,
-                    "ensemble_score": round(ens_score, 2),
-                    "predicted_label": 1 if ens_score >= threshold else 0,
-                    "verdict": cal["verdict"],
-                    "threat_source": cal.get("threat_source"),
-                    "correct": (1 if ens_score >= threshold else 0) == int(row["label"]),
-                    "face_method": pred.get("face_method", detector),
-                    "status": "ok",
-                }
-            )
-        except Exception as exc:
+    for item in predictions:
+        if item.get("status") != "ok":
             skipped += 1
-            predictions.append(
-                {
-                    "sample_id": row["sample_id"],
-                    "category": row["category"],
-                    "true_label": int(row["label"]),
-                    "subtype": row["subtype"],
-                    "image_url": f"/api/datasets/{dataset_id}/image/{row['sample_id']}",
-                    "status": "skipped",
-                    "error": str(exc)[:140],
-                }
-            )
+            continue
+        valid_true.append(int(item["true_label"]))
+        valid_x.append(float(item["xception_score"]))
+        valid_e.append(float(item["efficientnet_score"]))
+        if item.get("ai_gen_score") is not None:
+            valid_ai.append(float(item["ai_gen_score"]))
+        valid_ens.append(float(item["ensemble_score"]))
 
     if not valid_true:
         raise RuntimeError("No images in the selected dataset subset could be evaluated.")
@@ -717,7 +768,7 @@ def evaluate_dataset(
         "dataset_name": ds["name"],
         "detector": detector,
         "threshold": float(threshold),
-        "samples_requested": len(selected),
+        "samples_requested": samples_requested if samples_requested is not None else len(predictions),
         "samples_evaluated": len(valid_true),
         "samples_skipped": skipped,
         "evaluated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -729,6 +780,40 @@ def evaluate_dataset(
     cache_path = RUNTIME_DATASETS_DIR / f"{dataset_id}_last_eval.json"
     cache_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
+
+
+def evaluate_dataset(
+    dataset_id: str,
+    *,
+    predict_fn: Callable[[Path, str], dict[str, Any]],
+    sample_limit: int = 40,
+    detector: str = "mtcnn",
+    threshold: float = 50.0,
+) -> dict[str, Any]:
+    """Run live dual-model evaluation over a balanced subset (or all) of a dataset."""
+    all_ds = list_datasets_internal()
+    ds = all_ds.get(dataset_id)
+    if not ds:
+        raise KeyError(f"Dataset '{dataset_id}' not found")
+
+    selected = _select_eval_rows(ds, sample_limit)
+    predictions = [
+        _evaluate_row(
+            dataset_id,
+            row,
+            predict_fn=predict_fn,
+            detector=detector,
+            threshold=threshold,
+        )
+        for row in selected
+    ]
+    return finalize_dataset_evaluation(
+        dataset_id,
+        predictions,
+        detector=detector,
+        threshold=threshold,
+        samples_requested=len(selected),
+    )
 
 
 def get_last_evaluation_report(dataset_id: str) -> dict[str, Any] | None:

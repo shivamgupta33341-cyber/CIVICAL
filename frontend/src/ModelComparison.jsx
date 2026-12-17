@@ -24,7 +24,10 @@ export default function ModelComparison({ externalRequest, onScanSaved }) {
 
     if (!selected) return;
 
-    if (!["image/jpeg", "image/png", "image/webp"].includes(selected.type)) {
+    const allowed =
+      ["image/jpeg", "image/png", "image/webp"].includes(selected.type) ||
+      /\.(jpe?g|png|webp)$/i.test(selected.name || "");
+    if (!allowed) {
       setError("Only JPG, PNG, and WEBP images are supported.");
       return;
     }

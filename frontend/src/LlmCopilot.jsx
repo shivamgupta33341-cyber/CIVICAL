@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getApiBase, prepareImageForUpload, readApiError } from "./api.js";
+import { getApiBase, isCloudHosting, prepareImageForUpload, readApiError } from "./api.js";
 
 const QUICK_PROMPTS = [
   "Explain why the models agree or disagree on this scan.",
@@ -64,7 +64,7 @@ export default function LlmCopilot({
   const [persistEnv, setPersistEnv] = useState(true);
   const [llmStatus, setLlmStatus] = useState({
     configured: false,
-    supported_models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash"],
+    supported_models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3-flash-preview"],
     default_model: "gemini-2.5-flash",
   });
   const [selectedModel, setSelectedModel] = useState("gemini-2.5-flash");
@@ -97,7 +97,7 @@ export default function LlmCopilot({
   }, [apiKey]);
 
   useEffect(() => {
-    refreshStatus();
+    Promise.resolve().then(() => refreshStatus());
   }, [refreshStatus]);
 
   // Reset review/chat when a new scan result arrives
@@ -108,9 +108,11 @@ export default function LlmCopilot({
     "none";
 
   useEffect(() => {
-    setReview(null);
-    setMessages([]);
-    setError("");
+    Promise.resolve().then(() => {
+      setReview(null);
+      setMessages([]);
+      setError("");
+    });
   }, [scanSignature]);
 
   async function saveKeyConfig(e) {
@@ -136,11 +138,13 @@ export default function LlmCopilot({
         method: "POST",
         body: fd,
       });
+      if (!res.ok) throw new Error(await readApiError(res, "Could not configure Gemini key."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Could not configure Gemini key.");
       setLlmStatus(data);
       setSetupMsg(
-        persistEnv
+        isCloudHosting()
+          ? "Gemini API key activated for this browser session (forwarded securely via request header)."
+          : persistEnv
           ? "Gemini API key saved to backend/.env and activated."
           : "Gemini API key activated for this browser session."
       );
@@ -213,8 +217,8 @@ export default function LlmCopilot({
           model_name: selectedModel,
         }),
       });
+      if (!res.ok) throw new Error(await readApiError(res, "Chat request failed."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Chat request failed.");
       setMessages((prev) => [
         ...prev,
         {
@@ -256,8 +260,21 @@ export default function LlmCopilot({
               className="hidden"
               onChange={(e) => {
                 const picked = e.target.files?.[0];
-                if (picked) setLocalFile(picked);
                 e.target.value = "";
+                if (!picked) return;
+                const allowed =
+                  ["image/jpeg", "image/png", "image/webp"].includes(picked.type) ||
+                  /\.(jpe?g|png|webp)$/i.test(picked.name || "");
+                if (!allowed) {
+                  setError("Copilot supports JPG, PNG, and WEBP images.");
+                  return;
+                }
+                if (picked.size > 10 * 1024 * 1024) {
+                  setError("Attached image must be smaller than 10 MB.");
+                  return;
+                }
+                setError("");
+                setLocalFile(picked);
               }}
             />
             <label

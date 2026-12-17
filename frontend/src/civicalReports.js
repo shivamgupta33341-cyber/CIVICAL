@@ -151,8 +151,10 @@ export function downloadComparisonReport(result, fileName = "image") {
 
   pdf.setFont("helvetica", "normal");
   pdf.setFontSize(10);
+  const xPctWeight = Math.round(Number(cal.weights?.XceptionNet ?? 0.65) * 100);
+  const ePctWeight = Math.round(Number(cal.weights?.["EfficientNet-B4"] ?? 0.35) * 100);
   const warning = pdf.splitTextToSize(
-    "Ensemble scores combine XceptionNet (55%) and EfficientNet-B4 (45%) with a calibrated " +
+    `Ensemble scores combine XceptionNet (${xPctWeight}%) and EfficientNet-B4 (${ePctWeight}%) with a calibrated ` +
       "uncertainty band around the decision threshold. They provide decision-support evidence, " +
       "not guaranteed forensic proof.",
     174

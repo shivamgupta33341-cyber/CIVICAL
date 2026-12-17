@@ -374,6 +374,12 @@ a {
   border-color: #f5d08a;
 }
 
+[data-theme="dusk"] .status.checking {
+  color: #fde68a;
+  background: rgba(146, 91, 18, 0.25);
+  border-color: rgba(243, 198, 119, 0.35);
+}
+
 /* Shared Cards & Inputs */
 .h-card {
   background: var(--c-surface);
@@ -1013,6 +1019,10 @@ a {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+
+  .sidebar-group {
+    display: contents;
   }
 
   .sidebar-group-title {

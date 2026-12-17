@@ -8,7 +8,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { formatTimestamp, getApiBase, getVerdictStyle } from "./api.js";
+import { formatTimestamp, getApiBase, getVerdictStyle, readApiError } from "./api.js";
 
 export default function HistoryDashboard({ refreshKey = 0 }) {
   const [items, setItems] = useState([]);
@@ -34,8 +34,8 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
         verdict: verdictFilter,
       });
       const res = await fetch(`${getApiBase()}/api/history?${params.toString()}`);
+      if (!res.ok) throw new Error(await readApiError(res, "Failed to load scan history."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to load scan history.");
       setItems(data.items || []);
       setSummary(data.summary || {});
     } catch (err) {
@@ -46,13 +46,13 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
   }, [scanType, verdictFilter]);
 
   useEffect(() => {
-    loadHistory();
+    Promise.resolve().then(() => loadHistory());
   }, [loadHistory, refreshKey]);
 
   async function deleteItem(id) {
     try {
       const res = await fetch(`${getApiBase()}/api/history/${id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Delete failed");
+      if (!res.ok) throw new Error(await readApiError(res, "Delete failed"));
       loadHistory();
     } catch (err) {
       setError(err.message);
@@ -63,7 +63,7 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
     if (!window.confirm("Clear all recorded CIVICAL scan history?")) return;
     try {
       const res = await fetch(`${getApiBase()}/api/history`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Clear failed");
+      if (!res.ok) throw new Error(await readApiError(res, "Clear failed"));
       loadHistory();
     } catch (err) {
       setError(err.message);
@@ -101,7 +101,7 @@ export default function HistoryDashboard({ refreshKey = 0 }) {
             type="button"
             onClick={clearAll}
             disabled={!summary.total}
-            className="rounded-full border border-[#eab3ae] bg-[#fdf0ef] px-4 py-2 text-sm font-semibold text-[#8c2620] hover:opacity-90 disabled:opacity-40"
+            className="v-badge-fake rounded-full border px-4 py-2 text-sm font-semibold hover:opacity-90 disabled:opacity-40"
           >
             Clear History
           </button>

@@ -42,6 +42,11 @@ export function setApiBase(nextBase) {
   return API_BASE;
 }
 
+export function isCloudHosting() {
+  const base = getApiBase();
+  return !base || /vercel\.app/i.test(base);
+}
+
 async function probeHealth(baseUrl, timeoutMs = 18000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

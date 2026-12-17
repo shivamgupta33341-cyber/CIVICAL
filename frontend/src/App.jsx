@@ -78,6 +78,7 @@ export default function App() {
   const [webcamActive, setWebcamActive] = useState(false);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  const webcamWantedRef = useRef(false);
 
   // Single Image Check state (dedicated to deepfake face detection)
   const [file, setFile] = useState(null);
@@ -109,6 +110,7 @@ export default function App() {
   }, [theme]);
 
   const stopWebcam = useCallback(() => {
+    webcamWantedRef.current = false;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -134,7 +136,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshHealth();
+    Promise.resolve().then(() => refreshHealth());
     const timer = setInterval(refreshHealth, 15000);
     return () => clearInterval(timer);
   }, [refreshHealth]);
@@ -142,8 +144,11 @@ export default function App() {
   useEffect(() => {
     if (!file) return;
     const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
+    const id = Promise.resolve().then(() => setPreview(url));
+    return () => {
+      void id;
+      URL.revokeObjectURL(url);
+    };
   }, [file]);
 
   const notifyHistoryUpdated = useCallback(() => {
@@ -165,10 +170,15 @@ export default function App() {
     }
     try {
       stopWebcam();
+      webcamWantedRef.current = true;
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "user", width: { ideal: 960 }, height: { ideal: 720 } },
         audio: false,
       });
+      if (!webcamWantedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       setWebcamActive(true);
       requestAnimationFrame(() => {
@@ -177,6 +187,7 @@ export default function App() {
         }
       });
     } catch (err) {
+      webcamWantedRef.current = false;
       setError(err.message || "Could not open camera. Check browser permissions.");
     }
   }
@@ -308,13 +319,12 @@ export default function App() {
         method: "POST",
         body: formData,
       });
-      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : `URL analysis failed (HTTP ${response.status})`
-        );
+        throw new Error(await readApiError(response, "URL analysis failed"));
+      }
+      const data = await response.json().catch(() => ({}));
+      if (typeof data.fake_class_percentage !== "number") {
+        throw new Error("Unexpected AI response format.");
       }
       setResult(data);
       setLatestScan(data);
@@ -416,7 +426,7 @@ export default function App() {
         <aside className="studio-sidebar" aria-label="CIVICAL Sections">
           <div className="sidebar-groups-wrap">
             {NAV_GROUPS.map((group) => (
-              <div key={group.title}>
+              <div key={group.title} className="sidebar-group">
                 <div className="sidebar-group-title">{group.title}</div>
                 {group.items.map((item) => (
                   <button

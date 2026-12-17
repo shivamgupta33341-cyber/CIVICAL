@@ -9,7 +9,14 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { fetchDatasetImageAsFile, getApiBase, getVerdictStyle } from "./api.js";
+import {
+  fetchDatasetImageAsFile,
+  getApiBase,
+  getVerdictStyle,
+  isCloudHosting,
+  prepareImageForUpload,
+  readApiError,
+} from "./api.js";
 import { downloadLiveDatasetEvalReport } from "./civicalReports.js";
 
 function recomputeMetricsAtThreshold(predictions, threshold) {
@@ -77,10 +84,11 @@ export default function DatasetHub({
   const [busySampleId, setBusySampleId] = useState("");
 
   // Evaluation state
-  const [sampleLimit, setSampleLimit] = useState(40);
+  const [sampleLimit, setSampleLimit] = useState(20);
   const [detector, setDetector] = useState("mtcnn");
   const [evalThreshold, setEvalThreshold] = useState(50);
   const [evaluating, setEvaluating] = useState(false);
+  const [evalProgress, setEvalProgress] = useState(null);
   const [evalReport, setEvalReport] = useState(null);
   const [predFilter, setPredFilter] = useState("all");
 
@@ -100,6 +108,7 @@ export default function DatasetHub({
   const loadDatasets = useCallback(async (preferredId = null) => {
     try {
       const res = await fetch(`${getApiBase()}/api/datasets`);
+      if (!res.ok) throw new Error(await readApiError(res, "Failed to load datasets."));
       const data = await res.json();
       const list = data.datasets || [];
       setDatasets(list);
@@ -114,7 +123,7 @@ export default function DatasetHub({
   }, []);
 
   useEffect(() => {
-    loadDatasets();
+    Promise.resolve().then(() => loadDatasets());
   }, [loadDatasets]);
 
   const loadSamples = useCallback(async () => {
@@ -131,8 +140,8 @@ export default function DatasetHub({
       const res = await fetch(
         `${getApiBase()}/api/datasets/${selectedId}/samples?${params.toString()}`
       );
+      if (!res.ok) throw new Error(await readApiError(res, "Failed to load samples."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed to load samples");
       setSamplesData(data);
     } catch (err) {
       setError(err.message || "Failed to load dataset samples.");
@@ -143,7 +152,7 @@ export default function DatasetHub({
 
   useEffect(() => {
     if (subTab === "explorer" && selectedId) {
-      loadSamples();
+      Promise.resolve().then(() => loadSamples());
     }
   }, [subTab, selectedId, loadSamples]);
 
@@ -183,19 +192,57 @@ export default function DatasetHub({
     setEvaluating(true);
     setError("");
     setStatusMsg("");
-    const formData = new FormData();
-    formData.append("sample_limit", String(sampleLimit));
-    formData.append("detector", detector);
-    formData.append("threshold", String(evalThreshold));
-    formData.append("save_history", "true");
+    setEvalProgress({ done: 0, total: sampleLimit || activeDataset?.total_count || 20 });
 
     try {
-      const res = await fetch(`${getApiBase()}/api/datasets/${selectedId}/evaluate`, {
+      const planFd = new FormData();
+      planFd.append("sample_limit", String(sampleLimit));
+      const planRes = await fetch(`${getApiBase()}/api/datasets/${selectedId}/evaluate-plan`, {
         method: "POST",
-        body: formData,
+        body: planFd,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Evaluation failed");
+      if (!planRes.ok) {
+        throw new Error(await readApiError(planRes, "Could not plan evaluation"));
+      }
+      const plan = await planRes.json();
+      const sampleIds = plan.sample_ids || [];
+      if (!sampleIds.length) {
+        throw new Error("No samples found in this dataset.");
+      }
+
+      setEvalProgress({ done: 0, total: sampleIds.length });
+      const predictions = [];
+      for (let i = 0; i < sampleIds.length; i += 1) {
+        const sfd = new FormData();
+        sfd.append("sample_id", sampleIds[i]);
+        sfd.append("detector", detector);
+        sfd.append("threshold", String(evalThreshold));
+        const sres = await fetch(`${getApiBase()}/api/datasets/${selectedId}/evaluate-sample`, {
+          method: "POST",
+          body: sfd,
+        });
+        if (!sres.ok) {
+          throw new Error(await readApiError(sres, "Sample evaluation failed"));
+        }
+        predictions.push(await sres.json());
+        setEvalProgress({ done: i + 1, total: sampleIds.length });
+      }
+
+      const finRes = await fetch(`${getApiBase()}/api/datasets/${selectedId}/finalize-evaluation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          detector,
+          threshold: evalThreshold,
+          samples_requested: sampleIds.length,
+          save_history: true,
+          predictions,
+        }),
+      });
+      if (!finRes.ok) {
+        throw new Error(await readApiError(finRes, "Could not finalize evaluation"));
+      }
+      const data = await finRes.json();
       setEvalReport(data);
       loadDatasets(selectedId);
       onEvaluationSaved?.();
@@ -203,6 +250,7 @@ export default function DatasetHub({
       setError(err.message || "Dataset evaluation failed.");
     } finally {
       setEvaluating(false);
+      setEvalProgress(null);
     }
   }
 
@@ -212,6 +260,7 @@ export default function DatasetHub({
     setImporting(true);
     setError("");
     setStatusMsg("");
+    const isCloud = isCloudHosting();
 
     try {
       let res;
@@ -219,20 +268,42 @@ export default function DatasetHub({
         if (!realFiles.length && !fakeFiles.length) {
           throw new Error("Select at least one Real or Fake image file.");
         }
+        const prepReal = await Promise.all(
+          realFiles.map((f) => prepareImageForUpload(f, { maxBytes: 900_000, maxDim: 1280 }))
+        );
+        const prepFake = await Promise.all(
+          fakeFiles.map((f) => prepareImageForUpload(f, { maxBytes: 900_000, maxDim: 1280 }))
+        );
+        const totalBytes = [...prepReal, ...prepFake].reduce((s, f) => s + f.size, 0);
+        if (isCloud && totalBytes > 4_000_000) {
+          throw new Error(
+            "Combined files exceed the 4.5 MB cloud transfer limit. Select fewer images or upload a compressed ZIP under 4.2 MB."
+          );
+        }
         const fd = new FormData();
         fd.append("name", customName.trim() || "Custom Image Set");
         fd.append("description", customDesc.trim());
-        realFiles.forEach((f) => fd.append("real_files", f));
-        fakeFiles.forEach((f) => fd.append("fake_files", f));
+        prepReal.forEach((f) => fd.append("real_files", f));
+        prepFake.forEach((f) => fd.append("fake_files", f));
         res = await fetch(`${getApiBase()}/api/datasets/upload-files`, { method: "POST", body: fd });
       } else if (importMode === "zip") {
         if (!zipFile) throw new Error("Choose a .zip archive containing real/ and fake/ folders.");
+        if (isCloud && zipFile.size > 4_200_000) {
+          throw new Error(
+            "Cloud ZIP imports support up to 4.2 MB per archive (Vercel free limit)."
+          );
+        }
         const fd = new FormData();
         fd.append("name", customName.trim() || "Custom ZIP Dataset");
         fd.append("description", customDesc.trim());
         fd.append("file", zipFile);
         res = await fetch(`${getApiBase()}/api/datasets/upload-zip`, { method: "POST", body: fd });
       } else {
+        if (isCloud) {
+          throw new Error(
+            "Linking a local disk folder only works when running CIVICAL backend locally on your PC. Use image upload or ZIP import on the cloud deployment."
+          );
+        }
         if (!folderPath.trim()) throw new Error("Enter a local folder path.");
         const fd = new FormData();
         fd.append("name", customName.trim() || "Local Linked Dataset");
@@ -241,8 +312,8 @@ export default function DatasetHub({
         res = await fetch(`${getApiBase()}/api/datasets/register-folder`, { method: "POST", body: fd });
       }
 
+      if (!res.ok) throw new Error(await readApiError(res, "Dataset import failed"));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Dataset import failed");
 
       const newId = data.dataset?.id;
       setStatusMsg(`Imported "${data.dataset?.name}" (${data.dataset?.total_count} images).`);
@@ -266,8 +337,7 @@ export default function DatasetHub({
     try {
       const res = await fetch(`${getApiBase()}/api/datasets/${dsId}`, { method: "DELETE" });
       if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || "Delete failed");
+        throw new Error(await readApiError(res, "Delete failed"));
       }
       await loadDatasets();
     } catch (err) {
@@ -283,22 +353,40 @@ export default function DatasetHub({
   const rocChartData = useMemo(() => {
     const models = evalReport?.models;
     if (!models) return [];
-    const xRoc = models.XceptionNet?.roc_curve || [];
-    const eRoc = models["EfficientNet-B4"]?.roc_curve || [];
-    const aiRoc = models["AI-Gen Detector"]?.roc_curve || [];
-    const ensRoc = models["Dual Ensemble"]?.roc_curve || [];
-    const len = Math.max(xRoc.length, eRoc.length, aiRoc.length, ensRoc.length);
-    const points = [];
-    for (let i = 0; i < len; i++) {
-      points.push({
-        fpr: ensRoc[i]?.fpr ?? aiRoc[i]?.fpr ?? xRoc[i]?.fpr ?? eRoc[i]?.fpr ?? 0,
-        "Dual Ensemble": ensRoc[i]?.tpr ?? null,
-        "AI-Gen Detector": aiRoc[i]?.tpr ?? null,
-        XceptionNet: xRoc[i]?.tpr ?? null,
-        EfficientNet: eRoc[i]?.tpr ?? null,
+    const seriesMap = {
+      "Dual Ensemble": models["Dual Ensemble"]?.roc_curve || [],
+      "AI-Gen Detector": models["AI-Gen Detector"]?.roc_curve || [],
+      XceptionNet: models.XceptionNet?.roc_curve || [],
+      EfficientNet: models["EfficientNet-B4"]?.roc_curve || [],
+    };
+    const interpolateTpr = (curve, targetFpr) => {
+      if (!curve.length) return null;
+      const sorted = [...curve].sort((a, b) => a.fpr - b.fpr || a.tpr - b.tpr);
+      if (targetFpr <= sorted[0].fpr) return sorted[0].tpr;
+      for (let i = 1; i < sorted.length; i++) {
+        if (targetFpr <= sorted[i].fpr) {
+          const prev = sorted[i - 1];
+          const curr = sorted[i];
+          if (curr.fpr === prev.fpr) return curr.tpr;
+          const ratio = (targetFpr - prev.fpr) / (curr.fpr - prev.fpr);
+          return Number((prev.tpr + ratio * (curr.tpr - prev.tpr)).toFixed(4));
+        }
+      }
+      return sorted[sorted.length - 1].tpr;
+    };
+
+    const grid = [];
+    for (let step = 0; step <= 20; step += 1) {
+      const fpr = Number((step * 0.05).toFixed(2));
+      grid.push({
+        fpr,
+        "Dual Ensemble": interpolateTpr(seriesMap["Dual Ensemble"], fpr),
+        "AI-Gen Detector": interpolateTpr(seriesMap["AI-Gen Detector"], fpr),
+        XceptionNet: interpolateTpr(seriesMap.XceptionNet, fpr),
+        EfficientNet: interpolateTpr(seriesMap.EfficientNet, fpr),
       });
     }
-    return points.sort((a, b) => a.fpr - b.fpr);
+    return grid;
   }, [evalReport]);
 
   const filteredPredictions = (evalReport?.predictions || []).filter((p) => {
@@ -528,7 +616,7 @@ export default function DatasetHub({
                       key={sample.sample_id}
                       className="flex flex-col rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-2.5"
                     >
-                      <div className="relative aspect-square overflow-hidden rounded-xl bg-neutral-200">
+                      <div className="relative aspect-square overflow-hidden rounded-xl bg-[var(--c-surface)]">
                         <img
                           src={`${getApiBase()}${sample.image_url}`}
                           alt={sample.sample_id}
@@ -663,7 +751,11 @@ export default function DatasetHub({
                   disabled={!selectedId || evaluating}
                   className="w-full rounded-xl bg-[var(--c-accent)] px-4 py-2.5 text-sm font-bold text-[var(--c-accent-ink)] hover:bg-[var(--c-accent-hover)] disabled:opacity-40"
                 >
-                  {evaluating ? "Running Dual-Model Benchmark..." : "Run Live Evaluation"}
+                  {evaluating
+                    ? evalProgress
+                      ? `Evaluating ${evalProgress.done} / ${evalProgress.total}...`
+                      : "Starting Evaluation..."
+                    : "Run Live Evaluation"}
                 </button>
               </div>
             </div>
@@ -983,7 +1075,8 @@ export default function DatasetHub({
             <div className="upload-zone">
               <p className="text-sm font-bold text-[var(--c-ink)]">Upload .ZIP Archive</p>
               <p className="mt-1 text-xs text-[var(--c-muted)]">
-                Organize images under <code>real/</code> and <code>fake/</code> folders (max 80 MB).
+                Organize images under <code>real/</code> and <code>fake/</code> folders (
+                {isCloudHosting() ? "max 4.2 MB on Cloud" : "max 80 MB local"}).
               </p>
               <input
                 type="file"

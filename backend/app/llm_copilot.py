@@ -29,7 +29,7 @@ RUNTIME_ENV_PATH = Path(tempfile.gettempdir()) / "civical_data" / ".env"
 SUPPORTED_GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-pro",
-    "gemini-3-flash",
+    "gemini-3-flash-preview",
 ]
 DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
@@ -209,21 +209,31 @@ def _call_gemini(
     return "\n".join(text_chunks).strip()
 
 
+def _first_numeric(mapping: dict[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        val = mapping.get(key)
+        if isinstance(val, (int, float)):
+            return float(val)
+    return None
+
+
 def _offline_structured_review(context: dict[str, Any], has_image: bool) -> dict[str, Any]:
     """Deterministic fallback review when no Gemini API key is configured."""
     compact = _compact_context(context)
-    score = compact.get("fake_class_percentage") or compact.get("clip_fake_class_percentage")
+    score = _first_numeric(compact, "fake_class_percentage", "clip_fake_class_percentage")
     cal = compact.get("calibration") or {}
     verdict = cal.get("verdict") or compact.get("classification") or "Pending"
     agreement = cal.get("model_agreement") or "Single signal"
-    x_pct = compact.get("xception_fake_percentage") or compact.get("xception_clip_percentage")
-    e_pct = compact.get("efficientnet_fake_percentage") or compact.get("efficientnet_clip_percentage")
-    ai_pct = compact.get("ai_generated_percentage") or cal.get("ai_generated_percentage")
+    x_pct = _first_numeric(compact, "xception_fake_percentage", "xception_clip_percentage")
+    e_pct = _first_numeric(compact, "efficientnet_fake_percentage", "efficientnet_clip_percentage")
+    ai_pct = _first_numeric(compact, "ai_generated_percentage")
+    if ai_pct is None:
+        ai_pct = _first_numeric(cal, "ai_generated_percentage")
     threat_source = compact.get("threat_source") or cal.get("threat_source")
     forensics = compact.get("forensics") or {}
     indicators = forensics.get("indicators") or []
 
-    score_phrase = f"{score:.2f}%" if isinstance(score, (int, float)) else "N/A"
+    score_phrase = f"{score:.2f}%" if score is not None else "N/A"
     threat_clause = f"; signal: {threat_source}" if threat_source else ""
     summary = (
         f"CIVICAL's calibrated verdict is {verdict} (overall score {score_phrase}; {agreement}{threat_clause}). "

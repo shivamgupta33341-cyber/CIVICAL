@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { getApiBase, getVerdictStyle, readApiError } from "./api.js";
+import { getApiBase, getVerdictStyle, isCloudHosting, readApiError } from "./api.js";
 import { downloadVideoReport } from "./civicalReports.js";
 import LlmCopilot from "./LlmCopilot.jsx";
 
@@ -27,8 +27,11 @@ export default function VideoDetector({ onScanSaved }) {
   useEffect(() => {
     if (!file) return;
     const url = URL.createObjectURL(file);
-    setPreview(url);
-    return () => URL.revokeObjectURL(url);
+    const id = Promise.resolve().then(() => setPreview(url));
+    return () => {
+      void id;
+      URL.revokeObjectURL(url);
+    };
   }, [file]);
 
   function chooseVideo(selected) {
@@ -42,7 +45,7 @@ export default function VideoDetector({ onScanSaved }) {
       setPreview("");
       return;
     }
-    const isCloud = !getApiBase() || /vercel\.app/i.test(getApiBase());
+    const isCloud = isCloudHosting();
     const maxBytes = isCloud ? 4_200_000 : 30 * 1024 * 1024;
     if (selected.size > maxBytes) {
       setError(
@@ -152,7 +155,8 @@ export default function VideoDetector({ onScanSaved }) {
           )}
 
           <p className="mt-3 text-xs text-[var(--c-subtle)]">
-            MP4 • Maximum 20 seconds • Maximum 30 MB
+            MP4 • Maximum 20 seconds •{" "}
+            {isCloudHosting() ? "Maximum 4.2 MB (Cloud limit)" : "Maximum 30 MB"}
           </p>
         </div>
 
