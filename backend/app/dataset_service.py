@@ -648,11 +648,14 @@ def evaluate_dataset(
             e_score = float(pred["efficientnet_score"])
             raw_ai = pred.get("ai_gen_score")
             ai_score = float(raw_ai) if raw_ai is not None else None
+            raw_swin = pred.get("swinv2_score")
+            swin_score = float(raw_swin) if raw_swin is not None else None
             cal = calibrate_prediction(
                 x_score,
                 e_score,
                 threshold=threshold,
                 ai_gen_pct=ai_score,
+                swinv2_pct=swin_score,
             )
             ens_score = float(cal["ensemble_fake_percentage"])
 

@@ -307,11 +307,16 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
                 ):
                     png_chunks[key_str] = text[:240]
 
-    # Scan head and tail XMP/JUMBF byte windows for generator provenance tags
-    head_text = raw_bytes[:262_144].decode("latin-1", errors="ignore")
+    # Scan header/XMP/JUMBF byte windows (stop before JPEG Start-of-Scan entropy 0xFFDA)
+    scan_limit = raw_bytes[:262_144]
+    if raw_bytes.startswith(b"\xff\xd8"):
+        sos_pos = raw_bytes.find(b"\xff\xda")
+        if sos_pos != -1:
+            scan_limit = raw_bytes[: min(sos_pos, 262_144)]
+    head_text = scan_limit.decode("latin-1", errors="ignore")
     tail_text = (
-        raw_bytes[-262_144:].decode("latin-1", errors="ignore")
-        if len(raw_bytes) > 262_144
+        raw_bytes[-65_536:].decode("latin-1", errors="ignore")
+        if len(raw_bytes) > 262_144 and not raw_bytes.startswith(b"\xff\xd8")
         else ""
     )
     combined_text = " ".join(
@@ -322,6 +327,11 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
             detected_tools.append(label)
 
     has_ai_provenance = any(m not in NON_AI_GENERATOR_MARKERS for m in detected_tools)
+    has_camera_exif = bool(
+        has_exif
+        and (exif_summary.get("Make") or exif_summary.get("Model"))
+        and not has_ai_provenance
+    )
 
     return {
         "format": img_format,
@@ -331,6 +341,7 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
         "file_size_kb": round(len(raw_bytes) / 1024.0, 1),
         "has_exif": has_exif,
         "has_gps": has_gps,
+        "has_camera_exif": has_camera_exif,
         "exif": exif_summary,
         "text_chunks": png_chunks,
         "detected_software_markers": detected_tools,
@@ -448,6 +459,7 @@ def analyze_image_forensics(image_bgr: np.ndarray, raw_bytes: bytes) -> dict[str
     return {
         "forensic_anomaly_score": round(heuristic_score, 2),
         "has_ai_provenance_marker": has_ai_provenance,
+        "has_camera_exif": bool(metadata.get("has_camera_exif")),
         "ela": ela,
         "fft": fft,
         "noise": noise,

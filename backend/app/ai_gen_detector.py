@@ -28,14 +28,13 @@ SWINV2_DIR = AI_GEN_CHECKPOINT_DIR / "swinv2"
 SIGLIP_DIR = AI_GEN_CHECKPOINT_DIR / "siglip"
 
 # Empirically calibrated gated log-odds fusion weights:
-# SwinV2 (haywoodsloan/ai-image-detector-deploy) yields strong camera vs AI
-# separation with very low false positives on compressed camera frames.
-# When SwinV2 strongly indicates natural imagery (log-odds < -3.5), SigLIP
-# influence is damped so low-res video frames are not over-flagged.
-SWINV2_GATE_LOGIT = -3.5
-LOW_GATE_SIGLIP_WEIGHT = 0.12
-STANDARD_SIGLIP_WEIGHT = 0.35
-LOGIT_CALIBRATION_BIAS = 1.1
+# SwinV2 (haywoodsloan/ai-image-detector-deploy) has low false positives on
+# authentic camera photos; SigLIP has strong synthetic recall (~99%) but spikes on
+# real portraits/JPEGs (~48% FPR), so its influence is damped whenever SwinV2 < 10%.
+SWINV2_GATE_LOGIT = -2.2
+LOW_GATE_SIGLIP_WEIGHT = 0.08
+STANDARD_SIGLIP_WEIGHT = 0.30
+LOGIT_CALIBRATION_BIAS = 0.0
 
 _load_lock = threading.Lock()
 _loaded_pair: tuple[Any, Any, int, Any, Any, int, torch.device] | None = None

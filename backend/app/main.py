@@ -554,6 +554,8 @@ def _run_face_models(
     with_gradcam: bool = True,
     ai_gen_pct: float | None = None,
     provenance_floor: float | None = None,
+    swinv2_pct: float | None = None,
+    has_camera_exif: bool = False,
 ) -> dict[str, Any]:
     x_res = None
     e_res = None
@@ -571,6 +573,8 @@ def _run_face_models(
         threshold=threshold,
         ai_gen_pct=ai_gen_pct,
         provenance_floor=provenance_floor,
+        swinv2_pct=swinv2_pct,
+        has_camera_exif=has_camera_exif,
     )
 
     primary_cam_heatmap = (
@@ -626,16 +630,19 @@ def _evaluate_single_dataset_image(image_path: Path, detector: str) -> dict[str,
         e_score = predict_efficientnet(crop)
         if is_low_memory_mode():
             cleanup_low_memory()
-        ai_gen_score = (
-            predict_ai_generated(image)["ai_generated_percentage"]
+        ai_res = (
+            predict_ai_generated(image)
             if is_ai_gen_detector_available()
             else None
         )
+        ai_gen_score = ai_res["ai_generated_percentage"] if ai_res else None
+        swinv2_score = ai_res.get("swinv2_ai_percentage") if ai_res else None
 
     return {
         "xception_score": x_res["fake_class_percentage"],
         "efficientnet_score": e_score,
         "ai_gen_score": ai_gen_score,
+        "swinv2_score": swinv2_score,
         "face_method": face_method,
     }
 
@@ -922,10 +929,20 @@ def _run_unified_image_pipeline(
     analyzed_at_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     forensics_payload = analyze_image_forensics(image, data) if use_forensics else None
-    has_provenance = (
-        bool(forensics_payload.get("has_ai_provenance_marker"))
+    meta_probe = (
+        forensics_payload.get("metadata")
         if forensics_payload
-        else bool(inspect_metadata(data).get("has_ai_provenance_marker"))
+        else inspect_metadata(data)
+    ) or {}
+    has_provenance = bool(
+        forensics_payload.get("has_ai_provenance_marker")
+        if forensics_payload
+        else meta_probe.get("has_ai_provenance_marker")
+    )
+    has_camera_exif = bool(
+        forensics_payload.get("has_camera_exif")
+        if forensics_payload
+        else meta_probe.get("has_camera_exif")
     )
     provenance_floor = 92.0 if has_provenance else None
 
@@ -947,6 +964,8 @@ def _run_unified_image_pipeline(
             ai_gen_pct=ai_gen_pct,
             provenance_floor=provenance_floor,
             threshold=threshold,
+            swinv2_pct=(ai_gen_res or {}).get("swinv2_ai_percentage"),
+            has_camera_exif=has_camera_exif,
         )
         score = cal["ensemble_fake_percentage"]
         if do_save:
@@ -1012,6 +1031,7 @@ def _run_unified_image_pipeline(
             extracted, total_detected = _extract_faces_mtcnn(image, max_faces=MAX_FACES)
 
         results = []
+        active_swin_pct = (ai_gen_res or {}).get("swinv2_ai_percentage") if mode_norm == "ensemble" else None
         for i, item in enumerate(extracted):
             pred = _run_face_models(
                 item["crop"],
@@ -1020,6 +1040,8 @@ def _run_unified_image_pipeline(
                 with_gradcam=True,
                 ai_gen_pct=active_ai_pct,
                 provenance_floor=active_prov_floor,
+                swinv2_pct=active_swin_pct,
+                has_camera_exif=has_camera_exif,
             )
             results.append(
                 {
@@ -1037,6 +1059,8 @@ def _run_unified_image_pipeline(
                 ai_gen_pct=active_ai_pct,
                 provenance_floor=active_prov_floor,
                 threshold=threshold,
+                swinv2_pct=(ai_gen_res or {}).get("swinv2_ai_percentage"),
+                has_camera_exif=has_camera_exif,
             )
             score = cal["ensemble_fake_percentage"]
             if do_save:
@@ -1440,19 +1464,31 @@ def detect_batch(
 
             forensics_res = analyze_image_forensics(image, data) if use_forensics else None
             forensic_score = forensics_res["forensic_anomaly_score"] if forensics_res else None
-            has_provenance = (
-                bool(forensics_res.get("has_ai_provenance_marker"))
+            meta_probe = (
+                forensics_res.get("metadata")
                 if forensics_res
-                else bool(inspect_metadata(data).get("has_ai_provenance_marker"))
+                else inspect_metadata(data)
+            ) or {}
+            has_provenance = bool(
+                forensics_res.get("has_ai_provenance_marker")
+                if forensics_res
+                else meta_probe.get("has_ai_provenance_marker")
+            )
+            has_camera_exif = bool(
+                forensics_res.get("has_camera_exif")
+                if forensics_res
+                else meta_probe.get("has_camera_exif")
             )
             prov_floor = 92.0 if (mode_norm in {"ensemble", "ai_gen"} and has_provenance) else None
 
             with inference_lock:
-                ai_pct = (
-                    predict_ai_generated(image)["ai_generated_percentage"]
+                ai_res = (
+                    predict_ai_generated(image)
                     if (mode_norm in {"ensemble", "ai_gen"} and ai_available)
                     else None
                 )
+                ai_pct = ai_res["ai_generated_percentage"] if ai_res else None
+                swin_pct = ai_res.get("swinv2_ai_percentage") if ai_res else None
 
                 if mode_norm == "ai_gen":
                     extracted, total_detected = [], 0
@@ -1467,6 +1503,8 @@ def detect_batch(
                             ai_gen_pct=ai_pct,
                             provenance_floor=prov_floor,
                             threshold=threshold,
+                            swinv2_pct=swin_pct,
+                            has_camera_exif=has_camera_exif,
                         )
                         score = cal["ensemble_fake_percentage"]
                         valid_scores.append(score)
@@ -1519,6 +1557,8 @@ def detect_batch(
                     with_gradcam=False,
                     ai_gen_pct=ai_pct if mode_norm == "ensemble" else None,
                     provenance_floor=prov_floor,
+                    swinv2_pct=swin_pct if mode_norm == "ensemble" else None,
+                    has_camera_exif=has_camera_exif,
                 )
 
             cal = pred["calibration"]

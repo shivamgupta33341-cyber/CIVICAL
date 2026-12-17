@@ -2,7 +2,8 @@
 
 Combines face-manipulation deepfake detectors (XceptionNet + EfficientNet-B4)
 with full-scene AI-generated image detection (SwinV2 + SigLIP) and verified
-metadata provenance cues.
+metadata provenance cues while guarding against single-model false positives on
+authentic camera photographs.
 """
 
 from __future__ import annotations
@@ -13,9 +14,10 @@ from typing import Any
 DEFAULT_THRESHOLD = 50.0
 DEFAULT_UNCERTAINTY_MARGIN = 15.0
 
-# Weights anchored to observed UADFV video-level ROC-AUC (Xception 0.959, EfficientNet-B4 0.920)
-XCEPTION_WEIGHT = 0.55
-EFFICIENTNET_WEIGHT = 0.45
+# XceptionNet generalizes markedly better on real portraits (lower FPR than EfficientNet-B4)
+# while preserving higher AUC on UADFV (0.959 vs 0.920).
+XCEPTION_WEIGHT = 0.65
+EFFICIENTNET_WEIGHT = 0.35
 
 
 def calibrate_prediction(
@@ -25,10 +27,16 @@ def calibrate_prediction(
     uncertainty_margin: float = DEFAULT_UNCERTAINTY_MARGIN,
     ai_gen_pct: float | None = None,
     provenance_floor: float | None = None,
+    swinv2_pct: float | None = None,
+    has_camera_exif: bool = False,
 ) -> dict[str, Any]:
     """Compute calibrated verdict across face-swap deepfake and AI-generation detectors."""
     threshold = max(5.0, min(95.0, float(threshold)))
     uncertainty_margin = max(2.0, min(30.0, float(uncertainty_margin)))
+
+    ai_val = float(ai_gen_pct) if ai_gen_pct is not None else None
+    prov_val = float(provenance_floor) if provenance_floor is not None else None
+    swin_val = float(swinv2_pct) if swinv2_pct is not None else None
 
     face_score: float | None = None
     face_diff: float | None = None
@@ -36,11 +44,20 @@ def calibrate_prediction(
     score_source = "hybrid_ensemble"
 
     if xception_pct is not None and efficientnet_pct is not None:
-        face_score = (
-            XCEPTION_WEIGHT * float(xception_pct)
-            + EFFICIENTNET_WEIGHT * float(efficientnet_pct)
-        )
-        face_diff = abs(float(xception_pct) - float(efficientnet_pct))
+        x_val = float(xception_pct)
+        e_val = float(efficientnet_pct)
+        face_diff = abs(x_val - e_val)
+
+        # Damp isolated EfficientNet-B4 real-portrait spikes when Xception and AI-gen say natural
+        if x_val < 42.0 and e_val > 65.0 and (ai_val is None or ai_val < 45.0):
+            face_score = 0.82 * x_val + 0.18 * e_val
+        else:
+            face_score = XCEPTION_WEIGHT * x_val + EFFICIENTNET_WEIGHT * e_val
+
+        # Uncorroborated single-face-model spike stays Uncertain (never false Likely Fake)
+        if min(x_val, e_val) < 42.0 and (ai_val is None or ai_val < 45.0) and face_score > 58.0:
+            face_score = 58.0
+
         if face_diff <= 12.0:
             face_agreement = "Strong Agreement"
         elif face_diff <= 25.0:
@@ -57,14 +74,40 @@ def calibrate_prediction(
         face_agreement = "Single Model (EfficientNet-B4)"
         score_source = "efficientnet_only"
 
-    ai_val = float(ai_gen_pct) if ai_gen_pct is not None else None
-    prov_val = float(provenance_floor) if provenance_floor is not None else None
-
     candidates = [v for v in (face_score, ai_val, prov_val) if v is not None]
     if not candidates:
         raise ValueError("At least one model score is required for calibration")
 
     ensemble = round(max(0.0, min(100.0, max(candidates))), 2)
+
+    cross_disagreement = False
+    if (
+        face_score is not None
+        and face_score < 22.0
+        and swin_val is not None
+        and swin_val < 50.0
+        and prov_val is None
+        and ensemble > 56.0
+    ):
+        # Authentic face consensus + SwinV2 < 50% overrides isolated SigLIP portrait false positives
+        ensemble = 56.0
+        cross_disagreement = True
+
+    face_flagged_raw = face_score is not None and face_score >= threshold
+    ai_flagged_raw = ai_val is not None and ai_val >= threshold
+    prov_flagged = prov_val is not None and prov_val >= threshold
+
+    # Verified smartphone/DSLR hardware Make+Model EXIF (without AI markers) nudges
+    # borderline uncorroborated scores toward natural unless strong consensus flags fake
+    camera_prior_applied = False
+    if (
+        has_camera_exif
+        and not prov_flagged
+        and not (face_flagged_raw and ai_flagged_raw)
+        and ensemble < 78.0
+    ):
+        ensemble = round(max(0.0, ensemble - 10.0), 2)
+        camera_prior_applied = True
 
     low_cutoff = max(0.0, threshold - uncertainty_margin)
     high_cutoff = min(100.0, threshold + uncertainty_margin)
@@ -81,14 +124,15 @@ def calibrate_prediction(
 
     binary_label = "Fake" if ensemble >= threshold else "Real"
 
-    # Determine dominant threat / consensus label without mislabeling face-vs-diffusion complementarity
-    face_flagged = face_score is not None and face_score >= threshold
-    ai_flagged = ai_val is not None and ai_val >= threshold
-    prov_flagged = prov_val is not None and prov_val >= threshold
+    face_flagged = face_score is not None and face_score >= threshold and ensemble >= threshold
+    ai_flagged = ai_val is not None and ai_val >= threshold and ensemble >= threshold
 
     if face_score is not None and ai_val is not None:
         score_source = "hybrid_threat_ensemble"
-        if prov_flagged and not face_flagged and not ai_flagged:
+        if cross_disagreement:
+            threat_source = "Mixed Signals (Authentic Face vs AI-Gen Spike)"
+            agreement = "Authentic Face vs AI-Gen Disagreement"
+        elif prov_flagged and not face_flagged and not ai_flagged:
             threat_source = "AI Generator Metadata Provenance"
             agreement = "AI Provenance Confirmed"
         elif face_flagged and ai_flagged:
@@ -101,7 +145,11 @@ def calibrate_prediction(
             threat_source = "Face-Swap / Deepfake Signal"
             agreement = face_agreement
         else:
-            threat_source = "Authentic Camera & Facial Signals"
+            threat_source = (
+                "Authentic Camera EXIF & Facial Signals"
+                if camera_prior_applied
+                else "Authentic Camera & Facial Signals"
+            )
             agreement = (
                 "Authentic Consensus"
                 if face_agreement != "Model Disagreement"
@@ -126,12 +174,17 @@ def calibrate_prediction(
         )
         agreement = face_agreement
 
-    # Confidence computation: a clear high AI-gen or provenance detection has High confidence
     distance = abs(ensemble - threshold)
-    triggered_by_ai_or_prov = (ai_val is not None and ai_val >= high_cutoff) or prov_flagged
+    triggered_by_ai_or_prov = (
+        (ai_val is not None and ai_val >= high_cutoff and not cross_disagreement)
+        or prov_flagged
+    )
     if triggered_by_ai_or_prov and verdict_code == "fake":
         confidence = "High"
-    elif agreement == "Model Disagreement" and verdict_code == "uncertain":
+    elif (
+        agreement in {"Model Disagreement", "Authentic Face vs AI-Gen Disagreement"}
+        and verdict_code == "uncertain"
+    ):
         confidence = "Low"
     elif distance >= 25.0 and agreement != "Model Disagreement":
         confidence = "High"

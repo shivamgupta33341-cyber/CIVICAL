@@ -179,15 +179,67 @@ function canvasToBlob(canvas, type, quality) {
   });
 }
 
+async function extractJpegApp1Segments(file) {
+  const isJpeg = file.type === "image/jpeg" || /\.jpe?g$/i.test(file.name || "");
+  if (!isJpeg) return [];
+  try {
+    const headSize = Math.min(file.size, 262_144);
+    const buf = await file.slice(0, headSize).arrayBuffer();
+    const view = new DataView(buf);
+    if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return [];
+    const segments = [];
+    let pos = 2;
+    while (pos + 4 <= view.byteLength) {
+      if (view.getUint8(pos) !== 0xff) break;
+      const marker = view.getUint8(pos + 1);
+      if (marker === 0xda || marker === 0xd9) break; // SOS / EOI
+      if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
+        pos += 2;
+        continue;
+      }
+      const segLen = view.getUint16(pos + 2);
+      if (segLen < 2 || pos + 2 + segLen > view.byteLength) break;
+      if (marker === 0xe1 && segLen <= 65533) {
+        segments.push(new Uint8Array(buf.slice(pos, pos + 2 + segLen)));
+      }
+      pos += 2 + segLen;
+    }
+    return segments;
+  } catch {
+    return [];
+  }
+}
+
+async function attachJpegApp1Segments(jpegBlob, app1Segments) {
+  if (!app1Segments.length) return jpegBlob;
+  try {
+    const buf = await jpegBlob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+      return jpegBlob;
+    }
+    return new Blob([bytes.slice(0, 2), ...app1Segments, bytes.slice(2)], {
+      type: "image/jpeg",
+    });
+  } catch {
+    return jpegBlob;
+  }
+}
+
 /**
  * Downscale/re-encode oversized images (> maxBytes) in the browser so uploads
- * stay safely below the 4.5 MB serverless body cap without touching normal files.
+ * stay safely below the 4.5 MB serverless body cap without touching normal files,
+ * while preserving original JPEG EXIF/XMP segments when shrinking large photos.
  */
 export async function prepareImageForUpload(
   file,
-  { maxBytes = 3_200_000, maxDim = 1920 } = {}
+  { maxBytes = 3_800_000, maxDim = 1920 } = {}
 ) {
   if (!file || file.size <= maxBytes) return file;
+
+  const app1Segments = await extractJpegApp1Segments(file);
+  const app1Bytes = app1Segments.reduce((sum, s) => sum + s.byteLength, 0);
+  const pixelBudget = Math.max(800_000, maxBytes - app1Bytes);
 
   let source;
   try {
@@ -201,10 +253,10 @@ export async function prepareImageForUpload(
   const baseName = (file.name || "upload").replace(/\.[^.]+$/, "");
 
   const attempts = [
-    { dim: maxDim, q: 0.9 },
-    { dim: Math.min(maxDim, 1600), q: 0.84 },
-    { dim: Math.min(maxDim, 1280), q: 0.78 },
-    { dim: Math.min(maxDim, 1024), q: 0.7 },
+    { dim: maxDim, q: 0.92 },
+    { dim: Math.min(maxDim, 1600), q: 0.86 },
+    { dim: Math.min(maxDim, 1280), q: 0.8 },
+    { dim: Math.min(maxDim, 1024), q: 0.72 },
   ];
 
   let lastBlob = null;
@@ -221,8 +273,9 @@ export async function prepareImageForUpload(
       ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
       const blob = await canvasToBlob(canvas, "image/jpeg", q);
       lastBlob = blob;
-      if (blob.size <= maxBytes) {
-        return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+      if (blob.size <= pixelBudget) {
+        const finalBlob = await attachJpegApp1Segments(blob, app1Segments);
+        return new File([finalBlob], `${baseName}.jpg`, { type: "image/jpeg" });
       }
     }
   } finally {
@@ -231,7 +284,9 @@ export async function prepareImageForUpload(
     }
   }
 
-  return lastBlob
-    ? new File([lastBlob], `${baseName}.jpg`, { type: "image/jpeg" })
-    : file;
+  if (lastBlob) {
+    const finalBlob = await attachJpegApp1Segments(lastBlob, app1Segments);
+    return new File([finalBlob], `${baseName}.jpg`, { type: "image/jpeg" });
+  }
+  return file;
 }
