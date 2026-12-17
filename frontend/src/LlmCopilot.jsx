@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getApiBase } from "./api.js";
+import { getApiBase, prepareImageForUpload, readApiError } from "./api.js";
 
 const QUICK_PROMPTS = [
   "Explain why the models agree or disagree on this scan.",
@@ -155,23 +155,24 @@ export default function LlmCopilot({
     setReviewLoading(true);
     setError("");
 
-    const fd = new FormData();
-    if (effectiveFile) {
-      fd.append("file", effectiveFile);
-    }
-    fd.append("context_json", JSON.stringify(compactAnalysisContext(analysisResult || {})));
-    fd.append("model_name", selectedModel);
-
     const headers = apiKey.trim() ? { "X-Gemini-Key": apiKey.trim() } : {};
 
     try {
+      const fd = new FormData();
+      if (effectiveFile) {
+        const uploadFile = await prepareImageForUpload(effectiveFile, { maxBytes: 2_500_000, maxDim: 1600 });
+        fd.append("file", uploadFile);
+      }
+      fd.append("context_json", JSON.stringify(compactAnalysisContext(analysisResult || {})));
+      fd.append("model_name", selectedModel);
+
       const res = await fetch(`${getApiBase()}/api/llm/analyze-case`, {
         method: "POST",
         headers,
         body: fd,
       });
+      if (!res.ok) throw new Error(await readApiError(res, "Copilot briefing failed."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Copilot briefing failed.");
       setReview(data);
       onNarrativeGenerated?.(data);
     } catch (err) {

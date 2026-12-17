@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getApiBase } from "./api.js";
+import { getApiBase, prepareImageForUpload, readApiError } from "./api.js";
 import ForensicsPanel from "./ForensicsPanel.jsx";
 
 export default function ForensicsSection({
@@ -48,17 +48,18 @@ export default function ForensicsSection({
     setLoading(true);
     setError("");
 
-    const fd = new FormData();
-    fd.append("file", target);
-    fd.append("save_history", "true");
-
     try {
+      const uploadTarget = await prepareImageForUpload(target);
+      const fd = new FormData();
+      fd.append("file", uploadTarget);
+      fd.append("save_history", "true");
+
       const res = await fetch(`${getApiBase()}/api/forensics/analyze`, {
         method: "POST",
         body: fd,
       });
+      if (!res.ok) throw new Error(await readApiError(res, "Forensic analysis failed."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Forensic analysis failed.");
       setForensics(data);
       onScanSaved?.();
     } catch (err) {

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { getApiBase, getVerdictStyle } from "./api.js";
+import {
+  getApiBase,
+  getVerdictStyle,
+  prepareImageForUpload,
+  readApiError,
+} from "./api.js";
 import { downloadComparisonReport } from "./civicalReports.js";
 import CompareSlider from "./CompareSlider.jsx";
 import LlmCopilot from "./LlmCopilot.jsx";
@@ -39,22 +44,19 @@ export default function ModelComparison({ externalRequest, onScanSaved }) {
       setError("");
       setResult(null);
 
-      const formData = new FormData();
-      formData.append("file", target);
-
       try {
+        const uploadTarget = await prepareImageForUpload(target);
+        const formData = new FormData();
+        formData.append("file", uploadTarget);
+
         const response = await fetch(`${getApiBase()}/api/compare/image`, {
           method: "POST",
           body: formData,
         });
-        const data = await response.json();
         if (!response.ok) {
-          throw new Error(
-            typeof data.detail === "string"
-              ? data.detail
-              : `HTTP Error ${response.status}`
-          );
+          throw new Error(await readApiError(response, "Comparison failed"));
         }
+        const data = await response.json();
         if (!Array.isArray(data.faces)) {
           throw new Error("Invalid comparison response");
         }

@@ -7,6 +7,7 @@ both with and without human faces.
 
 from __future__ import annotations
 
+import ctypes
 import gc
 import math
 import os
@@ -68,11 +69,28 @@ def is_low_memory_mode() -> bool:
     return bool(os.getenv("VERCEL") or os.getenv("RENDER"))
 
 
+def release_process_memory() -> None:
+    """Collect Python garbage and trim Linux glibc heap arenas back to the OS."""
+    gc.collect()
+    if os.name == "posix":
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _get_cpu_inference_dtype() -> torch.dtype:
+    raw = os.getenv("CIVICAL_AI_GEN_DTYPE", "").strip().lower()
+    if raw in {"bf16", "bfloat16"}:
+        return torch.bfloat16
+    return torch.float32
+
+
 def _load_single_backbone(
     model_dir: Path,
     device: torch.device,
 ) -> tuple[Any, Any, int]:
-    dtype = torch.float16 if device.type == "cuda" else torch.float32
+    dtype = torch.float16 if device.type == "cuda" else _get_cpu_inference_dtype()
     processor = AutoImageProcessor.from_pretrained(str(model_dir), local_files_only=True)
     model = AutoModelForImageClassification.from_pretrained(
         str(model_dir),
@@ -93,12 +111,14 @@ def _infer_and_release(
 ) -> tuple[float, float]:
     """Load a single backbone, score one image, and release weights to cap RAM."""
     with _load_lock:
-        processor, model, ai_idx = _load_single_backbone(model_dir, device)
+        processor = None
+        model = None
         try:
+            processor, model, ai_idx = _load_single_backbone(model_dir, device)
             return _infer_backbone_logits(rgb_image, processor, model, ai_idx, device)
         finally:
             del processor, model
-            gc.collect()
+            release_process_memory()
 
 
 def _get_models() -> tuple[Any, Any, int, Any, Any, int, torch.device]:
@@ -159,6 +179,7 @@ def _infer_backbone_logits(
         else:
             other_lse = torch.logsumexp(logits[other_indices], dim=0)
             log_odds = float((logits[ai_idx] - other_lse).item())
+    del inputs, moved, logits, probs
     return ai_prob, log_odds
 
 

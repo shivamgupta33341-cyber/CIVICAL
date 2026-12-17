@@ -33,6 +33,7 @@ from .ai_gen_detector import (
     is_ai_gen_detector_available,
     is_low_memory_mode,
     predict_ai_generated,
+    release_process_memory,
 )
 from .calibration import DEFAULT_THRESHOLD, calibrate_prediction
 from .dataset_service import (
@@ -193,6 +194,13 @@ def get_comparison_efficientnet():
     efficientnet.load_state_dict(weights, strict=True)
     efficientnet.eval()
     return efficientnet
+
+
+def cleanup_low_memory() -> None:
+    """Release cached auxiliary backbones and trim heap arenas on low-memory hosts."""
+    if is_low_memory_mode():
+        get_comparison_efficientnet.cache_clear()
+        release_process_memory()
 
 
 # -----------------------------
@@ -616,6 +624,8 @@ def _evaluate_single_dataset_image(image_path: Path, detector: str) -> dict[str,
 
         x_res = analyze_face(crop, with_gradcam=False)
         e_score = predict_efficientnet(crop)
+        if is_low_memory_mode():
+            cleanup_low_memory()
         ai_gen_score = (
             predict_ai_generated(image)["ai_generated_percentage"]
             if is_ai_gen_detector_available()
@@ -862,6 +872,7 @@ def compare_image_models(file: UploadFile = File(...)):
     except Exception:
         pass
 
+    cleanup_low_memory()
     return {
         "status": "analysis_completed",
         "models": ["DeepfakeBench Xception", "DeepfakeBench EfficientNet-B4"],
@@ -921,6 +932,7 @@ def _run_unified_image_pipeline(
     ai_gen_res: dict[str, Any] | None = None
     ai_gen_pct: float | None = None
     if mode_norm in {"ensemble", "ai_gen"} and is_ai_gen_detector_available():
+        cleanup_low_memory()
         with inference_lock:
             ai_gen_res = predict_ai_generated(image)
         ai_gen_pct = float(ai_gen_res["ai_generated_percentage"])
@@ -1228,17 +1240,20 @@ def analyze_image_unified(
 ):
     data = _read_upload_bytes(file, MAX_UPLOAD)
     image = _validate_image_bytes(data)
-    return _run_unified_image_pipeline(
-        image=image,
-        data=data,
-        filename=file.filename or "image",
-        detector=detector,
-        model_mode=model_mode,
-        threshold=threshold,
-        use_forensics=_parse_bool(include_forensics, True),
-        allow_fallback=_parse_bool(allow_no_face_forensics, True),
-        do_save=_parse_bool(save_history, True),
-    )
+    try:
+        return _run_unified_image_pipeline(
+            image=image,
+            data=data,
+            filename=file.filename or "image",
+            detector=detector,
+            model_mode=model_mode,
+            threshold=threshold,
+            use_forensics=_parse_bool(include_forensics, True),
+            allow_fallback=_parse_bool(allow_no_face_forensics, True),
+            do_save=_parse_bool(save_history, True),
+        )
+    finally:
+        cleanup_low_memory()
 
 
 @app.post("/api/analyze/url")
@@ -1259,17 +1274,20 @@ def analyze_image_url(
         raise HTTPException(status_code=422, detail=f"Could not fetch image URL: {exc}") from exc
 
     image = _validate_image_bytes(data)
-    return _run_unified_image_pipeline(
-        image=image,
-        data=data,
-        filename=remote_name,
-        detector=detector,
-        model_mode=model_mode,
-        threshold=threshold,
-        use_forensics=_parse_bool(include_forensics, True),
-        allow_fallback=_parse_bool(allow_no_face_forensics, True),
-        do_save=_parse_bool(save_history, True),
-    )
+    try:
+        return _run_unified_image_pipeline(
+            image=image,
+            data=data,
+            filename=remote_name,
+            detector=detector,
+            model_mode=model_mode,
+            threshold=threshold,
+            use_forensics=_parse_bool(include_forensics, True),
+            allow_fallback=_parse_bool(allow_no_face_forensics, True),
+            do_save=_parse_bool(save_history, True),
+        )
+    finally:
+        cleanup_low_memory()
 
 
 @app.post("/api/forensics/analyze")
@@ -1366,6 +1384,7 @@ def robustness_test_endpoint(
             primary_crop, score_fn=score_fn, threshold=threshold
         )
 
+    cleanup_low_memory()
     return {
         "status": "robustness_completed",
         "filename": file.filename or "image",
@@ -1560,6 +1579,7 @@ def detect_batch(
         except Exception:
             pass
 
+    cleanup_low_memory()
     return {
         "status": "batch_completed",
         "detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
@@ -1766,6 +1786,7 @@ def detect_video(
         except Exception:
             pass
 
+    cleanup_low_memory()
     return {
         "status": "analysis_completed",
         "media_type": "video",
@@ -1930,6 +1951,8 @@ def api_evaluate_dataset(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    finally:
+        cleanup_low_memory()
 
     if do_save:
         try:

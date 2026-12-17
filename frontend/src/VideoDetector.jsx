@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { getApiBase, getVerdictStyle } from "./api.js";
+import { getApiBase, getVerdictStyle, readApiError } from "./api.js";
 import { downloadVideoReport } from "./civicalReports.js";
 import LlmCopilot from "./LlmCopilot.jsx";
 
@@ -42,8 +42,14 @@ export default function VideoDetector({ onScanSaved }) {
       setPreview("");
       return;
     }
-    if (selected.size > 30 * 1024 * 1024) {
-      setError("Video must be smaller than 30 MB.");
+    const isCloud = !getApiBase() || /vercel\.app/i.test(getApiBase());
+    const maxBytes = isCloud ? 4_200_000 : 30 * 1024 * 1024;
+    if (selected.size > maxBytes) {
+      setError(
+        isCloud
+          ? "Cloud uploads on Vercel free tier support up to 4.2 MB per MP4 video. Trim or compress the clip under 4.2 MB."
+          : "Video must be smaller than 30 MB."
+      );
       setFile(null);
       setPreview("");
       return;
@@ -70,12 +76,10 @@ export default function VideoDetector({ onScanSaved }) {
         method: "POST",
         body: formData,
       });
-      const data = await response.json();
       if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string" ? data.detail : "Video analysis failed."
-        );
+        throw new Error(await readApiError(response, "Video analysis failed."));
       }
+      const data = await response.json();
       if (
         !Array.isArray(data.frame_results) ||
         typeof data.clip_fake_class_percentage !== "number"

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { getApiBase } from "./api.js";
+import { getApiBase, prepareImageForUpload, readApiError } from "./api.js";
 import CompareSlider from "./CompareSlider.jsx";
 
 export default function ForensicsPanel({ forensics, sourceFile = null }) {
@@ -24,17 +24,17 @@ export default function ForensicsPanel({ forensics, sourceFile = null }) {
     setStripError("");
     setStripInfo(null);
 
-    const fd = new FormData();
-    fd.append("file", sourceFile);
-
     try {
+      const uploadFile = await prepareImageForUpload(sourceFile);
+      const fd = new FormData();
+      fd.append("file", uploadFile);
+
       const res = await fetch(`${getApiBase()}/api/forensics/strip-metadata`, {
         method: "POST",
         body: fd,
       });
       if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || "Failed to strip metadata");
+        throw new Error(await readApiError(res, "Failed to strip metadata"));
       }
       const cleanSha = res.headers.get("X-Clean-SHA256") || "";
       const disp = res.headers.get("Content-Disposition") || "";

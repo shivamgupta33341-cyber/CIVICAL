@@ -136,3 +136,102 @@ export function formatTimestamp(isoString) {
   if (Number.isNaN(date.getTime())) return isoString;
   return date.toLocaleString();
 }
+
+export async function readApiError(response, fallback = "Request failed.") {
+  if (response.status === 413) {
+    return "Upload exceeds the 4.5 MB cloud transfer limit (HTTP 413).";
+  }
+  const data = await response.json().catch(() => ({}));
+  if (typeof data?.detail === "string" && data.detail.trim()) {
+    return data.detail;
+  }
+  return `${fallback} (HTTP ${response.status})`;
+}
+
+async function loadImageSource(file) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(file);
+    } catch {
+      // Fallback to HTMLImageElement below
+    }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(new Error("Canvas encoding failed"))),
+      type,
+      quality
+    );
+  });
+}
+
+/**
+ * Downscale/re-encode oversized images (> maxBytes) in the browser so uploads
+ * stay safely below the 4.5 MB serverless body cap without touching normal files.
+ */
+export async function prepareImageForUpload(
+  file,
+  { maxBytes = 3_200_000, maxDim = 1920 } = {}
+) {
+  if (!file || file.size <= maxBytes) return file;
+
+  let source;
+  try {
+    source = await loadImageSource(file);
+  } catch {
+    return file;
+  }
+
+  const origW = source.width || source.naturalWidth || 1280;
+  const origH = source.height || source.naturalHeight || 1280;
+  const baseName = (file.name || "upload").replace(/\.[^.]+$/, "");
+
+  const attempts = [
+    { dim: maxDim, q: 0.9 },
+    { dim: Math.min(maxDim, 1600), q: 0.84 },
+    { dim: Math.min(maxDim, 1280), q: 0.78 },
+    { dim: Math.min(maxDim, 1024), q: 0.7 },
+  ];
+
+  let lastBlob = null;
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return file;
+
+  try {
+    for (const { dim, q } of attempts) {
+      const scale = Math.min(1, dim / Math.max(origW, origH));
+      canvas.width = Math.max(1, Math.round(origW * scale));
+      canvas.height = Math.max(1, Math.round(origH * scale));
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      const blob = await canvasToBlob(canvas, "image/jpeg", q);
+      lastBlob = blob;
+      if (blob.size <= maxBytes) {
+        return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+      }
+    }
+  } finally {
+    if (typeof source?.close === "function") {
+      source.close();
+    }
+  }
+
+  return lastBlob
+    ? new File([lastBlob], `${baseName}.jpg`, { type: "image/jpeg" })
+    : file;
+}

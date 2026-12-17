@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { checkHealthWithFailover, getApiBase, getVerdictStyle } from "./api.js";
+import {
+  checkHealthWithFailover,
+  getApiBase,
+  getVerdictStyle,
+  prepareImageForUpload,
+  readApiError,
+} from "./api.js";
 import BatchDetector from "./BatchDetector.jsx";
 import { downloadImageReport } from "./civicalReports.js";
 import CompareSlider from "./CompareSlider.jsx";
@@ -243,28 +249,25 @@ export default function App() {
     setResult(null);
     setCopiedSha(false);
 
-    const formData = new FormData();
-    formData.append("file", targetFile);
-    formData.append("detector", detector);
-    formData.append("model_mode", modelMode);
-    formData.append("threshold", String(threshold));
-    formData.append("include_forensics", "true");
-    formData.append("allow_no_face_forensics", "true");
-    formData.append("save_history", "true");
-
     try {
+      const uploadFile = await prepareImageForUpload(targetFile);
+      const formData = new FormData();
+      formData.append("file", uploadFile);
+      formData.append("detector", detector);
+      formData.append("model_mode", modelMode);
+      formData.append("threshold", String(threshold));
+      formData.append("include_forensics", "true");
+      formData.append("allow_no_face_forensics", "true");
+      formData.append("save_history", "true");
+
       const response = await fetch(`${getApiBase()}/api/analyze/image`, {
         method: "POST",
         body: formData,
       });
-      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(
-          typeof data.detail === "string"
-            ? data.detail
-            : `Analysis failed (HTTP ${response.status})`
-        );
+        throw new Error(await readApiError(response, "Analysis failed"));
       }
+      const data = await response.json().catch(() => ({}));
       if (typeof data.fake_class_percentage !== "number") {
         throw new Error("Unexpected AI response format.");
       }

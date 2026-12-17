@@ -9,7 +9,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { getApiBase, getVerdictStyle } from "./api.js";
+import {
+  getApiBase,
+  getVerdictStyle,
+  prepareImageForUpload,
+  readApiError,
+} from "./api.js";
 
 export default function RobustnessLab({ externalRequest }) {
   const [file, setFile] = useState(null);
@@ -47,20 +52,21 @@ export default function RobustnessLab({ externalRequest }) {
       setError("");
       setReport(null);
 
-      const fd = new FormData();
-      fd.append("file", target);
-      fd.append("detector", detector);
-      fd.append("threshold", String(threshold));
-
       try {
+        const uploadTarget = await prepareImageForUpload(target);
+        const fd = new FormData();
+        fd.append("file", uploadTarget);
+        fd.append("detector", detector);
+        fd.append("threshold", String(threshold));
+
         const res = await fetch(`${getApiBase()}/api/robustness/test`, {
           method: "POST",
           body: fd,
         });
-        const data = await res.json();
         if (!res.ok) {
-          throw new Error(data.detail || `Stress test failed (HTTP ${res.status})`);
+          throw new Error(await readApiError(res, "Stress test failed"));
         }
+        const data = await res.json();
         setReport(data);
       } catch (err) {
         setError(err.message || "Robustness test failed.");

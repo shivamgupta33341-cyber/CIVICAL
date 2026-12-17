@@ -1,5 +1,10 @@
 import { useState } from "react";
-import { getApiBase, getVerdictStyle } from "./api.js";
+import {
+  getApiBase,
+  getVerdictStyle,
+  prepareImageForUpload,
+  readApiError,
+} from "./api.js";
 import { downloadBatchReport } from "./civicalReports.js";
 
 export default function BatchDetector({ onScanSaved }) {
@@ -34,24 +39,70 @@ export default function BatchDetector({ onScanSaved }) {
     setError("");
     setResult(null);
 
-    const formData = new FormData();
-    files.forEach((f) => formData.append("files", f));
-    formData.append("detector", detector);
-    formData.append("model_mode", modelMode);
-    formData.append("threshold", String(threshold));
-    formData.append("include_forensics", String(includeForensics));
-    formData.append("save_history", "true");
-
     try {
-      const res = await fetch(`${getApiBase()}/api/detect/batch`, {
-        method: "POST",
-        body: formData,
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || `Batch failed (HTTP ${res.status})`);
+      const prepared = await Promise.all(
+        files.map((f) => prepareImageForUpload(f, { maxBytes: 950_000, maxDim: 1280 }))
+      );
+
+      // Chunk uploads under 3 MB per request so cloud limits never reject multi-file batches.
+      const chunks = [];
+      let current = [];
+      let currentBytes = 0;
+      for (const f of prepared) {
+        if (current.length > 0 && currentBytes + f.size > 2_800_000) {
+          chunks.push(current);
+          current = [];
+          currentBytes = 0;
+        }
+        current.push(f);
+        currentBytes += f.size;
       }
-      setResult(data);
+      if (current.length > 0) chunks.push(current);
+
+      let merged = null;
+      let nextIndex = 1;
+      for (let i = 0; i < chunks.length; i += 1) {
+        const formData = new FormData();
+        chunks[i].forEach((f) => formData.append("files", f));
+        formData.append("detector", detector);
+        formData.append("model_mode", modelMode);
+        formData.append("threshold", String(threshold));
+        formData.append("include_forensics", String(includeForensics));
+        formData.append("save_history", i === chunks.length - 1 ? "true" : "false");
+
+        const res = await fetch(`${getApiBase()}/api/detect/batch`, {
+          method: "POST",
+          body: formData,
+        });
+        if (!res.ok) {
+          throw new Error(await readApiError(res, "Batch failed"));
+        }
+        const chunkData = await res.json();
+        const reindexed = (chunkData.items || []).map((item) => ({
+          ...item,
+          index: nextIndex++,
+        }));
+        if (!merged) {
+          merged = { ...chunkData, items: reindexed };
+        } else {
+          merged.items.push(...reindexed);
+          merged.total_files += chunkData.total_files || 0;
+          merged.analyzed_count += chunkData.analyzed_count || 0;
+          for (const [k, v] of Object.entries(chunkData.verdict_counts || {})) {
+            merged.verdict_counts[k] = (merged.verdict_counts[k] || 0) + v;
+          }
+        }
+      }
+
+      if (merged) {
+        const scored = merged.items
+          .map((it) => it.ensemble_fake_percentage)
+          .filter((v) => typeof v === "number");
+        merged.mean_fake_percentage = scored.length
+          ? Number((scored.reduce((a, b) => a + b, 0) / scored.length).toFixed(2))
+          : null;
+      }
+      setResult(merged);
       onScanSaved?.();
     } catch (err) {
       setError(err.message || "Batch analysis failed.");

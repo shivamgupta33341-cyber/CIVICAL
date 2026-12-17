@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { getApiBase } from "./api.js";
+import { getApiBase, prepareImageForUpload, readApiError } from "./api.js";
 
 export default function PrivacyStripperSection({ sharedFile = null }) {
   const [file, setFile] = useState(sharedFile);
@@ -15,17 +15,18 @@ export default function PrivacyStripperSection({ sharedFile = null }) {
     setError("");
     setStripResult(null);
 
-    const fd = new FormData();
-    fd.append("file", targetFile);
-    fd.append("save_history", "false");
-
     try {
+      const uploadFile = await prepareImageForUpload(targetFile);
+      const fd = new FormData();
+      fd.append("file", uploadFile);
+      fd.append("save_history", "false");
+
       const res = await fetch(`${getApiBase()}/api/forensics/analyze`, {
         method: "POST",
         body: fd,
       });
+      if (!res.ok) throw new Error(await readApiError(res, "Metadata inspection failed."));
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Metadata inspection failed.");
       setMetaReport(data);
     } catch (err) {
       setError(err.message || "Could not read image metadata.");
@@ -70,17 +71,17 @@ export default function PrivacyStripperSection({ sharedFile = null }) {
     setError("");
     setStripResult(null);
 
-    const fd = new FormData();
-    fd.append("file", file);
-
     try {
+      const uploadFile = await prepareImageForUpload(file);
+      const fd = new FormData();
+      fd.append("file", uploadFile);
+
       const res = await fetch(`${getApiBase()}/api/forensics/strip-metadata`, {
         method: "POST",
         body: fd,
       });
       if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || "Metadata removal failed.");
+        throw new Error(await readApiError(res, "Metadata removal failed."));
       }
 
       const cleanSha = res.headers.get("X-Clean-SHA256") || "";
