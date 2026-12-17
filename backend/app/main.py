@@ -199,11 +199,13 @@ def get_comparison_efficientnet():
 # Face detectors (Haar & MTCNN)
 # -----------------------------
 
-face_detector = cv2.CascadeClassifier(
-    cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
-)
-if face_detector.empty():
-    raise RuntimeError("Face detector unavailable")
+face_detector = None
+if hasattr(cv2, "CascadeClassifier") and hasattr(cv2, "data"):
+    _candidate = cv2.CascadeClassifier(
+        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+    )
+    if not _candidate.empty():
+        face_detector = _candidate
 
 mtcnn_detector = MTCNN(keep_all=True, min_face_size=40, device="cpu")
 
@@ -457,6 +459,8 @@ def _extract_faces_haar(
     image: np.ndarray,
     max_faces: int = MAX_FACES,
 ) -> tuple[list[dict[str, Any]], int]:
+    if face_detector is None:
+        return _extract_faces_mtcnn(image, max_faces=max_faces)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     detected = face_detector.detectMultiScale(
         gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60)
