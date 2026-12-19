@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Component, useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -96,6 +96,47 @@ const MOBILE_QUICK_TABS = [
 ];
 
 const ALL_SECTIONS = NAV_GROUPS.flatMap((g) => g.items);
+
+class SectionErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error) {
+    return {
+      hasError: true,
+      message: error?.message || "Unexpected rendering error in this panel.",
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section className="section-stack">
+          <div className="panel">
+            <div className="error-box" style={{ marginTop: 0 }}>
+              Could not display this view cleanly: {this.state.message}
+            </div>
+            <div className="action-row">
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => {
+                  this.setState({ hasError: false, message: "" });
+                  this.props.onReset?.();
+                }}
+              >
+                Reload Section
+              </button>
+            </div>
+          </div>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [theme, setTheme] = useState(() => {
@@ -596,6 +637,7 @@ export default function App() {
 
         <div className="studio-main">
           <main className="flex-1">
+            <SectionErrorBoundary key={activeSection} onReset={() => setResult(null)}>
             {/* SECTION 0: OVERVIEW DIRECTORY */}
             {activeSection === "overview" && (
               <OverviewSection
@@ -1324,6 +1366,7 @@ export default function App() {
 
             {/* SECTION 11: SCAN HISTORY */}
             {activeSection === "history" && <HistoryDashboard key={apiBase} refreshKey={historyRefreshKey} />}
+            </SectionErrorBoundary>
           </main>
 
           <footer className="footer">

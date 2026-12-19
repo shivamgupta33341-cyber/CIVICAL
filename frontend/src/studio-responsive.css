@@ -1002,11 +1002,67 @@ main {
 
 .forensic-indicators ul {
   margin: 0;
-  padding-left: 18px;
+  padding-left: 0;
+  list-style: none;
   display: grid;
-  gap: 5px;
+  gap: 8px;
   font-size: 0.85rem;
   color: var(--c-muted);
+}
+
+.forensic-indicator-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  line-height: 1.45;
+}
+
+.forensic-indicator-row strong {
+  color: var(--c-ink);
+}
+
+.indicator-sev {
+  flex-shrink: 0;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border-strong);
+  color: var(--c-muted);
+}
+
+.indicator-sev.high {
+  background: color-mix(in srgb, #dc2626 14%, var(--c-surface));
+  border-color: color-mix(in srgb, #dc2626 36%, transparent);
+  color: #b91c1c;
+}
+
+.indicator-sev.medium {
+  background: color-mix(in srgb, #d97706 14%, var(--c-surface));
+  border-color: color-mix(in srgb, #d97706 36%, transparent);
+  color: #b45309;
+}
+
+.indicator-sev.info {
+  background: color-mix(in srgb, #16a34a 14%, var(--c-surface));
+  border-color: color-mix(in srgb, #16a34a 36%, transparent);
+  color: #15803d;
+}
+
+[data-theme="dusk"] .indicator-sev.high {
+  color: #f87171;
+}
+
+[data-theme="dusk"] .indicator-sev.medium {
+  color: #fbbf24;
+}
+
+[data-theme="dusk"] .indicator-sev.info {
+  color: #4ade80;
 }
 
 .forensic-footnote,

@@ -11,6 +11,21 @@ import {
   ShieldAlert,
 } from "lucide-react";
 
+function formatRatioPct(value) {
+  if (value == null || Number.isNaN(Number(value))) return "N/A";
+  const num = Number(value);
+  return `${(num <= 1 ? num * 100 : num).toFixed(1)}%`;
+}
+
+function getElaLevel(ela) {
+  if (ela.suspicion_level) return ela.suspicion_level;
+  const cv = Number(ela.ela_spatial_cv ?? ela.patch_inconsistency ?? 0);
+  const p95 = Number(ela.ela_p95 ?? ela.p95_residual ?? 0);
+  if (cv >= 0.85) return "Elevated Variance";
+  if (p95 >= 28) return "High Residual";
+  return "Normal";
+}
+
 function getScoreClass(score) {
   if (score == null) return "uncertain";
   if (score >= 60) return "fake";
@@ -40,6 +55,20 @@ export default function ForensicsPanel({
   const markers = metadata.detected_software_markers || [];
   const totalExifCount = metadata.total_exif_tags ?? exifEntries.length;
 
+  const elaMean = ela.ela_mean ?? ela.mean_residual ?? "N/A";
+  const elaP95 = ela.ela_p95 ?? ela.p95_residual ?? "N/A";
+  const elaCv = ela.ela_spatial_cv ?? ela.patch_inconsistency ?? "N/A";
+  const elaSrc = ela.ela_image || ela.ela_heatmap || null;
+
+  const fftSrc = fft.fft_spectrum || fft.fft_image || null;
+  const fftHigh = formatRatioPct(fft.high_freq_ratio);
+  const fftMid = formatRatioPct(fft.mid_freq_ratio);
+  const fftPeak = fft.high_freq_peak_ratio ?? fft.azimuthal_spike ?? "N/A";
+
+  const noiseSigma = noise.noise_residual_std ?? noise.noise_std ?? "N/A";
+  const noiseCv = noise.noise_block_cv ?? noise.noise_inconsistency ?? "N/A";
+  const sharpnessLap = noise.laplacian_variance ?? noise.sharpness_laplacian ?? "N/A";
+
   function downloadDataUrl(dataUrl, suffix) {
     if (!dataUrl) return;
     const link = document.createElement("a");
@@ -59,8 +88,8 @@ export default function ForensicsPanel({
       has_ai_provenance_marker: hasAiProvenance,
       metadata,
       noise,
-      ela: { ...ela, ela_image: undefined },
-      fft: { ...fft, fft_image: undefined },
+      ela: { ...ela, ela_image: undefined, ela_heatmap: undefined },
+      fft: { ...fft, fft_image: undefined, fft_spectrum: undefined },
       indicators,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -146,52 +175,50 @@ export default function ForensicsPanel({
           </div>
         )}
 
-        {ela.ela_image && (
+        {elaSrc && (
           <div className="forensic-img-card">
             <div className="forensic-img-head">
               <span>Error Level Analysis (ELA)</span>
               <div className="forensic-head-right">
-                <span className="tag-badge">{ela.suspicion_level || "Normal"}</span>
+                <span className="tag-badge">{getElaLevel(ela)}</span>
                 <button
                   type="button"
                   className="icon-chip-btn"
-                  title="Download ELA Heatmap"
-                  onClick={() => downloadDataUrl(ela.ela_image, "ela")}
+                  title="Download ELA Map"
+                  onClick={() => downloadDataUrl(elaSrc, "ela")}
                 >
                   <Download size={13} />
                 </button>
               </div>
             </div>
-            <img src={ela.ela_image} alt="Error Level Analysis map" />
+            <img src={elaSrc} alt="Error Level Analysis map" />
             <p className="forensic-caption">
-              Mean residual: <strong>{ela.mean_residual}</strong> · P95:{" "}
-              <strong>{ela.p95_residual}</strong> · Variance ratio:{" "}
-              <strong>{ela.patch_inconsistency}</strong>
+              Mean residual: <strong>{elaMean}</strong> · P95: <strong>{elaP95}</strong> · Spatial CV:{" "}
+              <strong>{elaCv}</strong>
             </p>
           </div>
         )}
 
-        {fft.fft_image && (
+        {fftSrc && (
           <div className="forensic-img-card">
             <div className="forensic-img-head">
               <span>2D FFT Frequency Spectrum</span>
               <div className="forensic-head-right">
-                <span className="tag-badge">HF {fft.high_freq_ratio}%</span>
+                <span className="tag-badge">HF {fftHigh}</span>
                 <button
                   type="button"
                   className="icon-chip-btn"
                   title="Download FFT Spectrum"
-                  onClick={() => downloadDataUrl(fft.fft_image, "fft")}
+                  onClick={() => downloadDataUrl(fftSrc, "fft")}
                 >
                   <Download size={13} />
                 </button>
               </div>
             </div>
-            <img src={fft.fft_image} alt="2D FFT spectrum" />
+            <img src={fftSrc} alt="2D FFT spectrum" />
             <p className="forensic-caption">
-              High-freq energy: <strong>{fft.high_freq_ratio}%</strong> · Mid-freq:{" "}
-              <strong>{fft.mid_freq_ratio}%</strong> · Azimuth spike:{" "}
-              <strong>{fft.azimuthal_spike}</strong>
+              High-freq energy: <strong>{fftHigh}</strong> · Mid-freq:{" "}
+              <strong>{fftMid}</strong> · HF peak spike: <strong>{fftPeak}</strong>
             </p>
           </div>
         )}
@@ -202,15 +229,15 @@ export default function ForensicsPanel({
           <span className="stat-label-icon">
             <Activity size={13} /> Sensor Noise Sigma
           </span>
-          <strong>{noise.noise_std ?? "N/A"}</strong>
-          <small>Patch CV: {noise.noise_inconsistency ?? "N/A"}</small>
+          <strong>{noiseSigma}</strong>
+          <small>Patch CV: {noiseCv}</small>
         </div>
 
         <div className="forensic-stat">
           <span className="stat-label-icon">
             <Microscope size={13} /> Sharpness (Laplacian)
           </span>
-          <strong>{noise.sharpness_laplacian ?? "N/A"}</strong>
+          <strong>{sharpnessLap}</strong>
           <small>
             Resolution:{" "}
             {metadata.width ? `${metadata.width} × ${metadata.height}` : "Unknown"}
@@ -302,9 +329,21 @@ export default function ForensicsPanel({
             Forensic Evidence Breakdown
           </div>
           <ul>
-            {indicators.map((item, idx) => (
-              <li key={idx}>{item}</li>
-            ))}
+            {indicators.map((item, idx) => {
+              if (item && typeof item === "object") {
+                const sev = String(item.severity || "info").toLowerCase();
+                return (
+                  <li key={idx} className="forensic-indicator-row">
+                    <span className={`indicator-sev ${sev}`}>{sev}</span>
+                    <span>
+                      <strong>{item.signal || "Signal"}:</strong>{" "}
+                      {item.detail || JSON.stringify(item)}
+                    </span>
+                  </li>
+                );
+              }
+              return <li key={idx}>{String(item)}</li>;
+            })}
           </ul>
         </div>
       )}

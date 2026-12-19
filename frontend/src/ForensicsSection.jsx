@@ -28,8 +28,9 @@ export default function ForensicsSection({
 
   const activeFile = manualFile || sharedFile || null;
   const activeUrl = manualUrl !== null ? manualUrl : sharedImageUrl || "";
+  const activeTargetKey = sourceMode === "url" ? activeUrl.trim() : activeFile?.name || "";
   const activeForensics =
-    localResult && localResult.targetKey === (sourceMode === "url" ? activeUrl : activeFile?.name)
+    localResult && localResult.targetKey === activeTargetKey
       ? localResult.data
       : !manualFile
       ? sharedForensics
@@ -84,7 +85,7 @@ export default function ForensicsSection({
         saveHistory: true,
       });
       setLocalResult({
-        targetKey: sourceMode === "url" ? activeUrl : activeFile?.name,
+        targetKey: activeTargetKey,
         data,
       });
       onScanSaved?.();

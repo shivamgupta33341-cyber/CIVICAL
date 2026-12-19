@@ -435,7 +435,9 @@ export default function LlmCopilot({
                 </h4>
                 <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-[var(--c-ink)]">
                   {review.visual_observations.map((obs, idx) => (
-                    <li key={idx}>{obs}</li>
+                    <li key={idx}>
+                      {typeof obs === "string" ? obs : obs?.detail || JSON.stringify(obs)}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -460,7 +462,9 @@ export default function LlmCopilot({
                   </h4>
                   <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-[var(--c-ink)]">
                     {review.recommended_next_steps.map((step, idx) => (
-                      <li key={idx}>{step}</li>
+                      <li key={idx}>
+                        {typeof step === "string" ? step : step?.detail || JSON.stringify(step)}
+                      </li>
                     ))}
                   </ul>
                 </div>
