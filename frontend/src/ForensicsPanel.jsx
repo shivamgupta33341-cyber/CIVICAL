@@ -1,259 +1,317 @@
-import { useState } from "react";
-import { getApiBase, prepareImageForUpload, readApiError } from "./api.js";
-import CompareSlider from "./CompareSlider.jsx";
+import {
+  Activity,
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Download,
+  FileCode2,
+  Info,
+  MapPin,
+  Microscope,
+  ShieldAlert,
+} from "lucide-react";
 
-export default function ForensicsPanel({ forensics, sourceFile = null }) {
-  const [stripping, setStripping] = useState(false);
-  const [stripInfo, setStripInfo] = useState(null);
-  const [stripError, setStripError] = useState("");
+function getScoreClass(score) {
+  if (score == null) return "uncertain";
+  if (score >= 60) return "fake";
+  if (score >= 35) return "uncertain";
+  return "real";
+}
 
+export default function ForensicsPanel({
+  forensics,
+  originalPreviewUrl = null,
+  title = "Forensic Toolkit Analysis",
+  filename = "evidence",
+}) {
   if (!forensics) return null;
 
-  const { ela, fft, noise, metadata, indicators, forensic_anomaly_score, note } = forensics;
+  const ela = forensics.ela || {};
+  const fft = forensics.fft || {};
+  const noise = forensics.noise || {};
+  const metadata = forensics.metadata || {};
+  const indicators = forensics.indicators || [];
+  const score = forensics.forensic_anomaly_score;
+  const hasAiProvenance = Boolean(
+    forensics.has_ai_provenance_marker || metadata.has_ai_provenance_marker
+  );
+  const exifEntries = Object.entries(metadata.exif || {});
+  const textChunkEntries = Object.entries(metadata.text_chunks || {});
+  const markers = metadata.detected_software_markers || [];
+  const totalExifCount = metadata.total_exif_tags ?? exifEntries.length;
 
-  const severityClasses = {
-    high: "v-card-fake",
-    medium: "v-card-warn",
-    low: "border-[var(--c-border-strong)] bg-[var(--c-surface)] text-[var(--c-ink)]",
-    info: "v-card-real",
-  };
-
-  async function handleStripMetadata() {
-    if (!sourceFile || stripping) return;
-    setStripping(true);
-    setStripError("");
-    setStripInfo(null);
-
-    try {
-      const uploadFile = await prepareImageForUpload(sourceFile);
-      const fd = new FormData();
-      fd.append("file", uploadFile);
-
-      const res = await fetch(`${getApiBase()}/api/forensics/strip-metadata`, {
-        method: "POST",
-        body: fd,
-      });
-      if (!res.ok) {
-        throw new Error(await readApiError(res, "Failed to strip metadata"));
-      }
-      const cleanSha = res.headers.get("X-Clean-SHA256") || "";
-      const disp = res.headers.get("Content-Disposition") || "";
-      const match = disp.match(/filename="([^"]+)"/);
-      const outName = match ? match[1] : `clean_${sourceFile.name}`;
-
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = outName;
-      a.click();
-      URL.revokeObjectURL(url);
-      setStripInfo({ filename: outName, cleanSha });
-    } catch (err) {
-      setStripError(err.message || "Metadata removal failed");
-    } finally {
-      setStripping(false);
-    }
+  function downloadDataUrl(dataUrl, suffix) {
+    if (!dataUrl) return;
+    const link = document.createElement("a");
+    const stem = (filename || "evidence").replace(/\.[^.]+$/, "");
+    link.href = dataUrl;
+    link.download = `${stem}_${suffix}.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
+  function exportJsonReport() {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      filename,
+      forensic_anomaly_score: score,
+      has_ai_provenance_marker: hasAiProvenance,
+      metadata,
+      noise,
+      ela: { ...ela, ela_image: undefined },
+      fft: { ...fft, fft_image: undefined },
+      indicators,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const stem = (filename || "evidence").replace(/\.[^.]+$/, "");
+    link.href = url;
+    link.download = `${stem}_forensics.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  const scoreCls = getScoreClass(score);
+
   return (
-    <div className="mt-8 rounded-3xl border border-[var(--c-border)] bg-[var(--c-surface)] p-5 md:p-7 shadow-[var(--c-shadow-sm)]">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--c-border)] pb-4">
-        <div>
-          <p className="text-xs font-bold tracking-widest text-[var(--c-accent-text)]">
-            HUMAN-READABLE IMAGE FORENSICS
-          </p>
-          <h3 className="mt-1 font-editorial text-xl font-bold text-[var(--c-ink)]">
-            Compression, Frequency & Metadata Check
-          </h3>
-          <p className="mt-1 text-xs text-[var(--c-muted)]">
-            Helpful context for any photo — works even without a detectable face.
+    <div className="forensics-panel">
+      <div className="forensics-header">
+        <div className="forensics-title-wrap">
+          <div className="section-kicker">
+            <Microscope size={14} /> Signal & Provenance Inspection
+          </div>
+          <h3>{title}</h3>
+          <p className="muted-caption">
+            Model-agnostic Error Level Analysis (ELA), 2D FFT spectrum, sensor noise profile, and SubIFD/XMP audit.
           </p>
         </div>
 
-        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] px-4 py-3 text-right">
-          <p className="text-xs text-[var(--c-muted)]">Forensic Signal Index</p>
-          <p className="text-2xl font-extrabold text-[var(--c-accent-text)]">
-            {Number(forensic_anomaly_score ?? 0).toFixed(1)}%
-          </p>
+        <div className="forensics-header-actions">
+          <button
+            type="button"
+            className="ghost-btn small-btn"
+            onClick={exportJsonReport}
+          >
+            <Download size={14} /> Export JSON
+          </button>
+          <div className={`forensic-score-pill ${scoreCls}`}>
+            <span>Anomaly Index</span>
+            <strong>{score != null ? `${score}%` : "N/A"}</strong>
+          </div>
         </div>
       </div>
 
-      {/* Forensic Indicators */}
-      {Array.isArray(indicators) && indicators.length > 0 && (
-        <div className="mt-5 grid gap-3 sm:grid-cols-2">
-          {indicators.map((ind, idx) => (
-            <div
-              key={`${ind.signal}-${idx}`}
-              className={`rounded-2xl border p-4 text-sm ${
-                severityClasses[ind.severity] || severityClasses.info
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <strong className="font-semibold">{ind.signal}</strong>
-                <span className="rounded-full border border-current/25 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">
-                  {ind.severity}
-                </span>
-              </div>
-              <p className="mt-1.5 text-xs opacity-90 leading-relaxed">{ind.detail}</p>
-            </div>
-          ))}
+      {hasAiProvenance && (
+        <div className="provenance-banner">
+          <ShieldAlert size={18} />
+          <div>
+            <strong>AI Provenance Marker Detected in File Header / Chunks:</strong>{" "}
+            {(markers.length > 0 ? markers : ["Generative Signature"]).join(", ")}
+          </div>
         </div>
       )}
 
-      {/* Visual Maps + Interactive ELA Comparison Slider */}
-      <div className="mt-6 grid gap-5 lg:grid-cols-3">
-        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-4">
-          <p className="mb-3 text-center text-xs font-bold text-[var(--c-ink)]">
-            Interactive ELA Compare (RGB ↔ Heatmap)
-          </p>
-          <CompareSlider
-            beforeSrc={ela?.ela_image}
-            afterSrc={ela?.ela_heatmap}
-            beforeLabel="ELA RGB"
-            afterLabel="Heatmap"
-            alt="Error Level Analysis comparison"
-          />
-          <p className="mt-2 text-center text-[11px] text-[var(--c-muted)]">
-            Mean {ela?.ela_mean} • Spatial CV {ela?.ela_spatial_cv}
-          </p>
+      {!hasAiProvenance && metadata.has_camera_exif && (
+        <div className="camera-provenance-banner">
+          <Camera size={18} />
+          <div>
+            <strong>Camera Hardware EXIF Verified:</strong>{" "}
+            {[metadata.exif?.Make, metadata.exif?.Model, metadata.exif?.LensModel]
+              .filter(Boolean)
+              .join(" · ") || "Hardware capture metadata present"}
+          </div>
+        </div>
+      )}
+
+      <div className={`forensic-visuals-grid ${originalPreviewUrl ? "three-up" : "two-up"}`}>
+        {originalPreviewUrl && (
+          <div className="forensic-img-card">
+            <div className="forensic-img-head">
+              <span>Inspected Source</span>
+              <span className="tag-badge">
+                {metadata.width || "?"} × {metadata.height || "?"}
+              </span>
+            </div>
+            <img src={originalPreviewUrl} alt="Original inspected photo" />
+            <p className="forensic-caption">
+              {metadata.format || "IMAGE"} · {metadata.mode || "RGB"} ·{" "}
+              {metadata.file_size_kb != null ? `${metadata.file_size_kb} KB` : ""}
+            </p>
+          </div>
+        )}
+
+        {ela.ela_image && (
+          <div className="forensic-img-card">
+            <div className="forensic-img-head">
+              <span>Error Level Analysis (ELA)</span>
+              <div className="forensic-head-right">
+                <span className="tag-badge">{ela.suspicion_level || "Normal"}</span>
+                <button
+                  type="button"
+                  className="icon-chip-btn"
+                  title="Download ELA Heatmap"
+                  onClick={() => downloadDataUrl(ela.ela_image, "ela")}
+                >
+                  <Download size={13} />
+                </button>
+              </div>
+            </div>
+            <img src={ela.ela_image} alt="Error Level Analysis map" />
+            <p className="forensic-caption">
+              Mean residual: <strong>{ela.mean_residual}</strong> · P95:{" "}
+              <strong>{ela.p95_residual}</strong> · Variance ratio:{" "}
+              <strong>{ela.patch_inconsistency}</strong>
+            </p>
+          </div>
+        )}
+
+        {fft.fft_image && (
+          <div className="forensic-img-card">
+            <div className="forensic-img-head">
+              <span>2D FFT Frequency Spectrum</span>
+              <div className="forensic-head-right">
+                <span className="tag-badge">HF {fft.high_freq_ratio}%</span>
+                <button
+                  type="button"
+                  className="icon-chip-btn"
+                  title="Download FFT Spectrum"
+                  onClick={() => downloadDataUrl(fft.fft_image, "fft")}
+                >
+                  <Download size={13} />
+                </button>
+              </div>
+            </div>
+            <img src={fft.fft_image} alt="2D FFT spectrum" />
+            <p className="forensic-caption">
+              High-freq energy: <strong>{fft.high_freq_ratio}%</strong> · Mid-freq:{" "}
+              <strong>{fft.mid_freq_ratio}%</strong> · Azimuth spike:{" "}
+              <strong>{fft.azimuthal_spike}</strong>
+            </p>
+          </div>
+        )}
+      </div>
+
+      <div className="forensic-metrics-grid">
+        <div className="forensic-stat">
+          <span className="stat-label-icon">
+            <Activity size={13} /> Sensor Noise Sigma
+          </span>
+          <strong>{noise.noise_std ?? "N/A"}</strong>
+          <small>Patch CV: {noise.noise_inconsistency ?? "N/A"}</small>
         </div>
 
-        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-4 text-center">
-          <p className="mb-3 text-xs font-bold text-[var(--c-ink)]">ELA Intensity Heatmap</p>
-          {ela?.ela_heatmap ? (
-            <img
-              src={ela.ela_heatmap}
-              alt="Error Level Analysis Heatmap"
-              className="mx-auto aspect-square w-full max-w-[340px] rounded-2xl object-contain bg-neutral-900"
-            />
-          ) : (
-            <p className="py-12 text-xs text-[var(--c-muted)]">ELA heatmap unavailable</p>
-          )}
-          <p className="mt-2.5 text-[11px] text-[var(--c-muted)]">
-            Max {ela?.ela_max} • 95th pct {ela?.ela_p95}
-          </p>
+        <div className="forensic-stat">
+          <span className="stat-label-icon">
+            <Microscope size={13} /> Sharpness (Laplacian)
+          </span>
+          <strong>{noise.sharpness_laplacian ?? "N/A"}</strong>
+          <small>
+            Resolution:{" "}
+            {metadata.width ? `${metadata.width} × ${metadata.height}` : "Unknown"}
+          </small>
         </div>
 
-        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-4 text-center">
-          <p className="mb-3 text-xs font-bold text-[var(--c-ink)]">2D FFT Frequency Spectrum</p>
-          {fft?.fft_spectrum ? (
-            <img
-              src={fft.fft_spectrum}
-              alt="2D FFT Log Magnitude Spectrum"
-              className="mx-auto aspect-square w-full max-w-[340px] rounded-2xl object-contain bg-neutral-900"
-            />
-          ) : (
-            <p className="py-12 text-xs text-[var(--c-muted)]">FFT spectrum unavailable</p>
-          )}
-          <p className="mt-2.5 text-[11px] text-[var(--c-muted)]">
-            HF Ratio {((fft?.high_freq_ratio ?? 0) * 100).toFixed(2)}% • Peak{" "}
-            {fft?.high_freq_peak_ratio}
-          </p>
+        <div className="forensic-stat">
+          <span className="stat-label-icon">
+            <Camera size={13} /> EXIF / Camera Tags
+          </span>
+          <strong>
+            {metadata.has_exif ? `${totalExifCount} tags found` : "Stripped / None"}
+          </strong>
+          <small>
+            {metadata.exif?.Make || metadata.exif?.Model
+              ? `${metadata.exif?.Make || ""} ${metadata.exif?.Model || ""}`.trim()
+              : metadata.has_exif
+              ? "Generic metadata only"
+              : "No camera hardware EXIF"}
+          </small>
+        </div>
+
+        <div className="forensic-stat">
+          <span className="stat-label-icon">
+            <MapPin size={13} /> GPS & ICC Profile
+          </span>
+          <strong className={metadata.has_gps ? "risk-text" : ""}>
+            {metadata.has_gps ? "GPS Exposed" : "No GPS"}
+          </strong>
+          <small>
+            {metadata.has_icc_profile ? "ICC Profile Embedded" : "No ICC"} ·{" "}
+            {metadata.file_size_kb != null ? `${metadata.file_size_kb} KB` : ""}
+          </small>
         </div>
       </div>
 
-      {/* Metrics & Metadata + Privacy EXIF Stripper */}
-      <div className="mt-6 grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-4">
-          <h4 className="text-sm font-bold text-[var(--c-ink)]">Signal & Noise Metrics</h4>
-          <dl className="mt-3 space-y-2 text-xs text-[var(--c-ink)]">
-            <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-              <dt className="text-[var(--c-muted)]">Low / Mid / High Freq Energy</dt>
-              <dd className="font-medium">
-                {((fft?.low_freq_ratio ?? 0) * 100).toFixed(1)}% /{" "}
-                {((fft?.mid_freq_ratio ?? 0) * 100).toFixed(1)}% /{" "}
-                {((fft?.high_freq_ratio ?? 0) * 100).toFixed(2)}%
-              </dd>
-            </div>
-            <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-              <dt className="text-[var(--c-muted)]">High-Freq Spectral Peak Ratio</dt>
-              <dd className="font-medium">{fft?.high_freq_peak_ratio ?? "N/A"}</dd>
-            </div>
-            <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-              <dt className="text-[var(--c-muted)]">Laplacian Sharpness Variance</dt>
-              <dd className="font-medium">{noise?.laplacian_variance ?? "N/A"}</dd>
-            </div>
-            <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-              <dt className="text-[var(--c-muted)]">Noise Residual Std / Block CV</dt>
-              <dd className="font-medium">
-                {noise?.noise_residual_std ?? "N/A"} / {noise?.noise_block_cv ?? "N/A"}
-              </dd>
-            </div>
-            <div className="flex justify-between">
-              <dt className="text-[var(--c-muted)]">ELA Mean / Spatial CV</dt>
-              <dd className="font-medium">
-                {ela?.ela_mean ?? "N/A"} / {ela?.ela_spatial_cv ?? "N/A"}
-              </dd>
-            </div>
-          </dl>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-4 flex flex-col justify-between">
-          <div>
-            <h4 className="text-sm font-bold text-[var(--c-ink)]">EXIF & Privacy Metadata</h4>
-            <dl className="mt-3 space-y-2 text-xs text-[var(--c-ink)]">
-              <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-                <dt className="text-[var(--c-muted)]">Format & Dimensions</dt>
-                <dd className="font-medium">
-                  {metadata?.format} • {metadata?.width}×{metadata?.height} ({metadata?.file_size_kb}{" "}
-                  KB)
-                </dd>
-              </div>
-              <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-                <dt className="text-[var(--c-muted)]">EXIF Headers / GPS Tag</dt>
-                <dd className="font-medium">
-                  {metadata?.has_exif ? "Present" : "Absent"} /{" "}
-                  {metadata?.has_gps ? "GPS Found" : "No GPS"}
-                </dd>
-              </div>
-              <div className="flex justify-between border-b border-[var(--c-border)] pb-1.5">
-                <dt className="text-[var(--c-muted)]">Software / AI Markers</dt>
-                <dd className="max-w-[60%] text-right font-semibold text-[var(--c-accent-text)]">
-                  {metadata?.detected_software_markers?.length
-                    ? metadata.detected_software_markers.join(", ")
-                    : "None detected"}
-                </dd>
-              </div>
-              {metadata?.exif &&
-                Object.entries(metadata.exif).slice(0, 3).map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex justify-between gap-3 border-b border-[var(--c-border)] pb-1.5"
-                  >
-                    <dt className="text-[var(--c-muted)]">{k}</dt>
-                    <dd className="max-w-[65%] truncate text-right font-medium">{v}</dd>
-                  </div>
-                ))}
-            </dl>
+      {(exifEntries.length > 0 || textChunkEntries.length > 0 || markers.length > 0) && (
+        <div className="forensic-meta-card">
+          <div className="meta-card-title">
+            <FileCode2 size={15} /> Complete Metadata, SubIFD EXIF & Chunk Signatures
           </div>
 
-          {sourceFile && (
-            <div className="mt-4 border-t border-[var(--c-border)] pt-3">
-              <button
-                type="button"
-                disabled={stripping}
-                onClick={handleStripMetadata}
-                className="w-full rounded-full border border-[var(--c-accent)] bg-[var(--c-surface)] px-4 py-2 text-xs font-bold text-[var(--c-accent-text)] hover:bg-[var(--c-accent-soft)] disabled:opacity-50"
-              >
-                {stripping
-                  ? "Stripping EXIF / GPS / XMP..."
-                  : "🛡 Download Privacy-Clean Image (Strip EXIF & GPS)"}
-              </button>
-              {stripInfo && (
-                <p className="mt-2 text-[11px] v-text-real break-all">
-                  Saved {stripInfo.filename} • Clean SHA-256: {stripInfo.cleanSha.slice(0, 24)}...
-                </p>
-              )}
-              {stripError && <p className="mt-2 text-[11px] v-text-fake">{stripError}</p>}
+          {markers.length > 0 && (
+            <div className="marker-chips">
+              {markers.map((marker) => (
+                <span key={marker} className="marker-chip">
+                  {marker}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {exifEntries.length > 0 && (
+            <div className="meta-kv-section">
+              <div className="meta-sublabel">EXIF & SubIFD Telemetry ({exifEntries.length} fields)</div>
+              <div className="meta-kv-grid">
+                {exifEntries.map(([key, val]) => (
+                  <div key={key} className="meta-kv-item">
+                    <span>{key}</span>
+                    <strong title={String(val)}>{String(val)}</strong>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {textChunkEntries.length > 0 && (
+            <div className="meta-kv-section">
+              <div className="meta-sublabel">
+                Embedded Text / XMP / PNG Chunks ({textChunkEntries.length})
+              </div>
+              <div className="meta-kv-grid">
+                {textChunkEntries.map(([key, val]) => (
+                  <div key={key} className="meta-kv-item chunk-item">
+                    <span>{key}</span>
+                    <strong title={String(val)}>{String(val)}</strong>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
-      </div>
+      )}
 
-      {note && (
-        <p className="mt-4 rounded-xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-3.5 text-xs leading-5 text-[var(--c-muted)]">
-          {note}
+      {indicators.length > 0 && (
+        <div className="forensic-indicators">
+          <div className="meta-card-title">
+            {score >= 50 ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}{" "}
+            Forensic Evidence Breakdown
+          </div>
+          <ul>
+            {indicators.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {forensics.note && (
+        <p className="forensic-footnote">
+          <Info size={13} /> {forensics.note}
         </p>
       )}
     </div>

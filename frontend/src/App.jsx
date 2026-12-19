@@ -1,11 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  BarChart3,
+  Camera,
+  CheckCircle2,
+  Cpu,
+  Database,
+  Download,
+  Film,
+  FlaskConical,
+  GitCompareArrows,
+  History,
+  Home,
+  Layers,
+  Link2,
+  Menu,
+  Microscope,
+  Moon,
+  RefreshCw,
+  ScanFace,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Upload,
+  Wand2,
+  X,
+} from "lucide-react";
+import {
   checkHealthWithFailover,
   getApiBase,
   getVerdictStyle,
   prepareImageForUpload,
   readApiError,
 } from "./api.js";
+import { suggestAiEngine } from "./forensicsApi.js";
 import BatchDetector from "./BatchDetector.jsx";
 import { downloadImageReport } from "./civicalReports.js";
 import CompareSlider from "./CompareSlider.jsx";
@@ -25,39 +53,46 @@ const MAX_SIZE = 10 * 1024 * 1024;
 const NAV_GROUPS = [
   {
     title: "Start",
-    items: [{ id: "overview", label: "Overview & Tools", icon: "⌂" }],
+    items: [{ id: "overview", label: "Overview & Tools", Icon: Home }],
   },
   {
     title: "Detect & Verify",
     items: [
-      { id: "image", label: "Image Deepfake Check", icon: "◎" },
-      { id: "batch", label: "Batch Image Checker", icon: "▤" },
-      { id: "video", label: "Video Deepfake Check", icon: "▶" },
+      { id: "image", label: "Image Deepfake Check", Icon: ScanFace },
+      { id: "batch", label: "Batch Image Checker", Icon: Layers },
+      { id: "video", label: "Video Deepfake Check", Icon: Film },
     ],
   },
   {
     title: "Forensics & Privacy",
     items: [
-      { id: "forensics", label: "Forensic Toolkit (ELA/FFT)", icon: "◈" },
-      { id: "privacy", label: "EXIF & Privacy Stripper", icon: "🛡" },
+      { id: "forensics", label: "Forensic Toolkit (ELA/FFT)", Icon: Microscope },
+      { id: "privacy", label: "EXIF & Privacy Stripper", Icon: ShieldCheck },
     ],
   },
   {
     title: "Models & Datasets",
     items: [
-      { id: "compare", label: "Model Comparison", icon: "⇄" },
-      { id: "robustness", label: "Robustness Stress Lab", icon: "⚗" },
-      { id: "datasets", label: "Datasets & Live Eval", icon: "▦" },
-      { id: "accuracy", label: "UADFV Benchmarks", icon: "◔" },
+      { id: "compare", label: "Model Comparison", Icon: GitCompareArrows },
+      { id: "robustness", label: "Robustness Stress Lab", Icon: FlaskConical },
+      { id: "datasets", label: "Datasets & Live Eval", Icon: Database },
+      { id: "accuracy", label: "UADFV Benchmarks", Icon: BarChart3 },
     ],
   },
   {
     title: "AI & Audit",
     items: [
-      { id: "copilot", label: "Gemini AI Copilot", icon: "✦" },
-      { id: "history", label: "Scan History", icon: "◷" },
+      { id: "copilot", label: "Gemini AI Copilot", Icon: Sparkles },
+      { id: "history", label: "Scan History", Icon: History },
     ],
   },
+];
+
+const MOBILE_QUICK_TABS = [
+  { id: "overview", label: "Home", Icon: Home },
+  { id: "image", label: "Check", Icon: ScanFace },
+  { id: "forensics", label: "Forensics", Icon: Microscope },
+  { id: "privacy", label: "Privacy", Icon: ShieldCheck },
 ];
 
 const ALL_SECTIONS = NAV_GROUPS.flatMap((g) => g.items);
@@ -71,6 +106,7 @@ export default function App() {
     }
   });
   const [activeSection, setActiveSection] = useState("overview");
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Input source mode for Image Check: file | url | webcam
   const [inputSource, setInputSource] = useState("file");
@@ -80,17 +116,21 @@ export default function App() {
   const streamRef = useRef(null);
   const webcamWantedRef = useRef(false);
 
-  // Single Image Check state (dedicated to deepfake face detection)
+  // Single Image Check state (dedicated to deepfake + behavior-routed detection)
   const [file, setFile] = useState(null);
   const [sampleBadge, setSampleBadge] = useState(null);
   const [detector, setDetector] = useState("mtcnn");
-  const [modelMode, setModelMode] = useState("ensemble");
+  const [modelMode, setModelMode] = useState("auto");
   const [threshold, setThreshold] = useState(50);
   const [preview, setPreview] = useState("");
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [copiedSha, setCopiedSha] = useState(false);
+  const [engineAdvisor, setEngineAdvisor] = useState(null);
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorError, setAdvisorError] = useState("");
+  const advisorReqRef = useRef(0);
 
   // Cross-section shared state
   const [apiBase, setActiveApiBase] = useState(getApiBase);
@@ -158,9 +198,19 @@ export default function App() {
 
   function navigateTo(sectionId) {
     if (sectionId !== "image") stopWebcam();
+    setMobileNavOpen(false);
     setActiveSection(sectionId);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    function onKeyDown(e) {
+      if (e.key === "Escape") setMobileNavOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileNavOpen]);
 
   async function startWebcam() {
     setError("");
@@ -221,12 +271,30 @@ export default function App() {
     );
   }
 
+  const runBehaviorAdvisor = useCallback(async ({ targetFile = null, targetUrl = "" }) => {
+    const reqId = ++advisorReqRef.current;
+    setAdvisorLoading(true);
+    setAdvisorError("");
+    try {
+      const suggestion = await suggestAiEngine({ file: targetFile, url: targetUrl });
+      if (reqId !== advisorReqRef.current) return;
+      setEngineAdvisor(suggestion);
+    } catch (err) {
+      if (reqId !== advisorReqRef.current) return;
+      setAdvisorError(err.message || "Could not inspect photo behavior.");
+    } finally {
+      if (reqId === advisorReqRef.current) setAdvisorLoading(false);
+    }
+  }, []);
+
   function selectFile(selected, sampleMeta = null) {
     if (!selected) return;
     setResult(null);
     setError("");
     setCopiedSha(false);
     setSampleBadge(sampleMeta);
+    setEngineAdvisor(null);
+    setAdvisorError("");
 
     const allowed =
       ["image/jpeg", "image/png", "image/webp"].includes(selected.type) ||
@@ -244,6 +312,7 @@ export default function App() {
       return;
     }
     setFile(selected);
+    void runBehaviorAdvisor({ targetFile: selected });
   }
 
   async function analyzeImage(overrideFile = null) {
@@ -374,73 +443,124 @@ export default function App() {
   const vstyle = getVerdictStyle(cal?.verdict || result?.classification);
   const canSubmit = inputSource === "url" ? Boolean(imageUrl.trim()) : Boolean(file);
   const currentMeta = ALL_SECTIONS.find((s) => s.id === activeSection) || ALL_SECTIONS[0];
+  const CurrentSectionIcon = currentMeta.Icon || Home;
 
   return (
     <div className="app">
       {/* Compact Sticky Topbar */}
       <header className="topbar">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            onClick={() => setMobileNavOpen((prev) => !prev)}
+            aria-label={mobileNavOpen ? "Close navigation menu" : "Open navigation menu"}
+            aria-expanded={mobileNavOpen}
+          >
+            {mobileNavOpen ? <X size={19} /> : <Menu size={19} />}
+          </button>
+
           <button
             type="button"
             onClick={() => navigateTo("overview")}
-            className="brand bg-transparent border-0 p-0"
+            className="brand bg-transparent border-0 p-0 shrink-0"
           >
-            <span className="brand-symbol">◈</span>
-            CIVICAL
+            <span className="brand-symbol">
+              <ShieldCheck size={16} strokeWidth={2.2} />
+            </span>
+            <span>CIVICAL</span>
           </button>
 
-          <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[var(--c-border)] bg-[var(--c-surface-soft)] px-3 py-1 text-xs font-semibold text-[var(--c-muted)]">
-            <span>{currentMeta.icon}</span>
+          <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-[var(--c-border)] bg-[var(--c-surface-soft)] px-3 py-1 text-xs font-semibold text-[var(--c-muted)]">
+            <CurrentSectionIcon size={13} />
             <span>{currentMeta.label}</span>
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={refreshHealth}
             title="Click to refresh backend status"
             className={`status ${backendInfo.status}`}
           >
-            ●{" "}
-            {backendInfo.status === "online"
-              ? `Ready (${backendInfo.device || "CPU"})`
-              : backendInfo.status === "checking"
-              ? "Connecting..."
-              : "Backend Offline"}
+            <span className="status-dot" />
+            <span className="hidden sm:inline">
+              {backendInfo.status === "online"
+                ? `Ready (${backendInfo.device || "CPU"})`
+                : backendInfo.status === "checking"
+                ? "Connecting..."
+                : "Backend Offline"}
+            </span>
+            <span className="sm:hidden">
+              {backendInfo.status === "online"
+                ? "Live"
+                : backendInfo.status === "checking"
+                ? "..."
+                : "Offline"}
+            </span>
           </button>
 
           <button
             type="button"
             onClick={() => setTheme((t) => (t === "human" ? "dusk" : "human"))}
-            className="rounded-full border border-[var(--c-border-strong)] bg-[var(--c-surface)] px-3.5 py-1.5 text-xs font-semibold text-[var(--c-ink)] hover:border-[var(--c-accent)]"
+            className="theme-toggle-btn"
             title="Switch between Warm Human and Soft Dusk theme"
           >
-            {theme === "human" ? "☾ Dusk" : "☀ Warm"}
+            {theme === "human" ? <Moon size={14} /> : <Sun size={14} />}
+            <span className="hidden xs:inline">{theme === "human" ? "Dusk" : "Warm"}</span>
           </button>
         </div>
       </header>
 
-      {/* Studio Layout: Dedicated Sidebar + Dedicated Section Viewport */}
+      {/* Mobile Drawer Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="mobile-drawer-backdrop"
+          onClick={() => setMobileNavOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Studio Layout: Dedicated Sidebar / Mobile Drawer + Dedicated Section Viewport */}
       <div className="studio-layout">
-        <aside className="studio-sidebar" aria-label="CIVICAL Sections">
+        <aside
+          className={`studio-sidebar ${mobileNavOpen ? "mobile-open" : ""}`}
+          aria-label="CIVICAL Sections"
+        >
+          <div className="sidebar-mobile-head">
+            <span className="font-bold text-sm">CIVICAL Navigation</span>
+            <button
+              type="button"
+              className="icon-chip-btn"
+              onClick={() => setMobileNavOpen(false)}
+              aria-label="Close navigation"
+            >
+              <X size={16} />
+            </button>
+          </div>
           <div className="sidebar-groups-wrap">
             {NAV_GROUPS.map((group) => (
               <div key={group.title} className="sidebar-group">
                 <div className="sidebar-group-title">{group.title}</div>
-                {group.items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => navigateTo(item.id)}
-                    className={`sidebar-nav-btn ${
-                      activeSection === item.id ? "active" : ""
-                    }`}
-                  >
-                    <span className="sidebar-icon">{item.icon}</span>
-                    <span>{item.label}</span>
-                  </button>
-                ))}
+                {group.items.map((item) => {
+                  const NavIcon = item.Icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => navigateTo(item.id)}
+                      className={`sidebar-nav-btn ${
+                        activeSection === item.id ? "active" : ""
+                      }`}
+                    >
+                      <span className="sidebar-icon">
+                        <NavIcon size={16} strokeWidth={2} />
+                      </span>
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             ))}
           </div>
@@ -488,10 +608,10 @@ export default function App() {
 
                     <div className="flex flex-wrap gap-2">
                       {[
-                        ["file", "Upload File"],
-                        ["url", "Check URL"],
-                        ["webcam", "Live Webcam"],
-                      ].map(([srcKey, srcLabel]) => (
+                        ["file", "Upload File", Upload],
+                        ["url", "Check URL", Link2],
+                        ["webcam", "Live Webcam", Camera],
+                      ].map(([srcKey, srcLabel, SrcIcon]) => (
                         <button
                           key={srcKey}
                           type="button"
@@ -501,13 +621,14 @@ export default function App() {
                             if (srcKey === "webcam") startWebcam();
                             else stopWebcam();
                           }}
-                          className={`rounded-full border px-3.5 py-1.5 text-xs font-semibold ${
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition ${
                             inputSource === srcKey
                               ? "border-[var(--c-accent)] bg-[var(--c-accent-soft)] text-[var(--c-accent-text)]"
                               : "border-[var(--c-border)] bg-[var(--c-surface-soft)] text-[var(--c-muted)]"
                           }`}
                         >
-                          {srcLabel}
+                          <SrcIcon size={13} />
+                          <span>{srcLabel}</span>
                         </button>
                       ))}
                     </div>
@@ -527,6 +648,7 @@ export default function App() {
                           <img src={preview} alt="Selected image" />
                           <p className="font-medium text-[var(--c-ink)]">{file.name}</p>
                           <button
+                            type="button"
                             className="remove-button"
                             disabled={loading}
                             onClick={() => {
@@ -534,6 +656,8 @@ export default function App() {
                               setPreview("");
                               setResult(null);
                               setSampleBadge(null);
+                              setEngineAdvisor(null);
+                              setAdvisorError("");
                             }}
                           >
                             Remove Image
@@ -541,7 +665,9 @@ export default function App() {
                         </div>
                       ) : (
                         <>
-                          <div className="upload-icon">↑</div>
+                          <div className="upload-icon">
+                            <Upload size={26} strokeWidth={2} />
+                          </div>
                           <h3>Upload Photo to Verify</h3>
                           <p>Drag and drop or browse JPG, PNG, or WEBP files</p>
                         </>
@@ -569,17 +695,31 @@ export default function App() {
 
                   {inputSource === "url" && (
                     <div className="upload-zone">
-                      <div className="upload-icon">🔗</div>
+                      <div className="upload-icon">
+                        <Link2 size={24} strokeWidth={2} />
+                      </div>
                       <h3>Check a Public Image URL</h3>
                       <p>Paste a direct JPG, PNG, or WEBP link for remote inspection</p>
-                      <div className="mx-auto mt-4 flex max-w-xl flex-wrap gap-2.5">
+                      <div className="mx-auto mt-4 flex max-w-xl flex-wrap justify-center gap-2.5">
                         <input
                           type="url"
                           value={imageUrl}
-                          onChange={(e) => setImageUrl(e.target.value)}
+                          onChange={(e) => {
+                            setImageUrl(e.target.value);
+                            setEngineAdvisor(null);
+                          }}
                           placeholder="https://example.com/portrait.jpg"
-                          className="h-input flex-1 min-w-[220px] px-4 py-2.5 text-sm"
+                          className="h-input flex-1 min-w-[200px] px-4 py-2.5 text-sm"
                         />
+                        <button
+                          type="button"
+                          onClick={() => runBehaviorAdvisor({ targetUrl: imageUrl })}
+                          disabled={!imageUrl.trim() || advisorLoading}
+                          className="ghost-btn small-btn"
+                        >
+                          <Wand2 size={14} />
+                          {advisorLoading ? "Analyzing..." : "Inspect Behavior"}
+                        </button>
                       </div>
                       <small>Internal/private network addresses are blocked for security</small>
                     </div>
@@ -631,6 +771,91 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* Behavior-Based Smart AI Engine Advisor */}
+                  {(advisorLoading || engineAdvisor || advisorError) && (
+                    <div className="behavior-advisor-card">
+                      <div className="advisor-head">
+                        <div className="advisor-title-group">
+                          <span className="advisor-icon">
+                            <Wand2 size={16} />
+                          </span>
+                          <div>
+                            <strong>Smart Photo-Behavior Engine Advisor</strong>
+                            <small>
+                              {advisorLoading
+                                ? "Inspecting face framing, camera EXIF, skin grain & sharpness..."
+                                : engineAdvisor
+                                ? `${engineAdvisor.photo_behavior?.scene_type} · ${engineAdvisor.photo_behavior?.dimensions}`
+                                : "Behavior inspection status"}
+                            </small>
+                          </div>
+                        </div>
+
+                        {engineAdvisor && !advisorLoading && (
+                          <div className="advisor-badge-row">
+                            <span className="advisor-rec-pill">
+                              <Cpu size={13} /> Suggested: {engineAdvisor.engine_short}
+                            </span>
+                            {modelMode !== "auto" && modelMode !== engineAdvisor.recommended_engine && (
+                              <button
+                                type="button"
+                                className="ghost-btn small-btn"
+                                onClick={() => setModelMode(engineAdvisor.recommended_engine)}
+                              >
+                                Apply Recommended
+                              </button>
+                            )}
+                            {modelMode === "auto" && (
+                              <span className="advisor-auto-pill">
+                                <CheckCircle2 size={12} /> Auto-Routing Enabled
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {advisorLoading && (
+                        <div className="advisor-loading-bar">
+                          <RefreshCw size={14} className="spin-icon" /> Profiling photo signals...
+                        </div>
+                      )}
+
+                      {advisorError && (
+                        <div className="text-xs text-[var(--c-danger)] mt-2 flex items-center gap-1.5">
+                          <AlertTriangle size={13} /> {advisorError}
+                        </div>
+                      )}
+
+                      {engineAdvisor && !advisorLoading && (
+                        <>
+                          <div className="behavior-chips-row">
+                            <span className="behavior-chip">
+                              Faces: {engineAdvisor.photo_behavior?.faces_detected ?? 0}
+                            </span>
+                            <span className="behavior-chip">
+                              Sharpness: {engineAdvisor.photo_behavior?.sharpness_score ?? "—"}
+                            </span>
+                            <span className="behavior-chip">
+                              {engineAdvisor.photo_behavior?.has_camera_exif
+                                ? `Camera EXIF: ${engineAdvisor.photo_behavior?.camera_summary || "Verified"}`
+                                : "No Camera EXIF"}
+                            </span>
+                            <span className="behavior-chip">
+                              {engineAdvisor.photo_behavior?.has_ai_provenance_marker
+                                ? "AI Provenance Tag Found"
+                                : engineAdvisor.photo_behavior?.compression_profile}
+                            </span>
+                          </div>
+                          <ul className="advisor-reasons-list">
+                            {(engineAdvisor.reasons || []).map((reason, idx) => (
+                              <li key={idx}>{reason}</li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
+                    </div>
+                  )}
+
                   {/* Focused Detection Settings */}
                   <div className="mt-5 grid gap-4 rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-4 sm:grid-cols-3">
                     <div>
@@ -656,6 +881,11 @@ export default function App() {
                         onChange={(e) => setModelMode(e.target.value)}
                         className="h-input mt-1.5 w-full px-3 py-2 text-sm"
                       >
+                        <option value="auto">
+                          {engineAdvisor
+                            ? `Auto (Suggested: ${engineAdvisor.engine_short})`
+                            : "Auto (Smart Photo-Behavior Routing)"}
+                        </option>
                         <option value="ensemble">Hybrid Ensemble (Deepfake + AI-Gen)</option>
                         <option value="ai_gen">AI-Generated Photo Detector (SwinV2 + SigLIP)</option>
                         <option value="xception">XceptionNet Only</option>
@@ -682,15 +912,17 @@ export default function App() {
 
                   {inputSource !== "webcam" && (
                     <button
+                      type="button"
                       className="analyze-button"
                       onClick={() => analyzeImage()}
                       disabled={!canSubmit || loading}
                     >
+                      <ScanFace size={18} />
                       {loading
-                        ? "◌ Running AI Authenticity Check..."
+                        ? "Running AI Authenticity Check..."
                         : inputSource === "url"
-                        ? "◈ Fetch URL & Check Real vs Fake"
-                        : "◈ Check Image Real vs Fake"}
+                        ? "Fetch URL & Check Real vs Fake"
+                        : "Check Image Real vs Fake"}
                     </button>
                   )}
 
@@ -770,6 +1002,19 @@ export default function App() {
                           >
                             {copiedSha ? "Copied ✓" : "Copy Hash"}
                           </button>
+                        </div>
+                      )}
+
+                      {result.engine_recommendation && (
+                        <div className="mt-4 rounded-2xl border border-[var(--c-border)] bg-[var(--c-accent-soft)]/60 px-4 py-3 text-xs text-[var(--c-ink)] flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold">
+                            <Wand2 size={14} className="text-[var(--c-accent-text)]" />
+                            Auto-Routed by Photo Behavior →{" "}
+                            <strong>{result.engine_recommendation.engine_label}</strong>
+                          </span>
+                          <span className="text-[var(--c-muted)]">
+                            {result.engine_recommendation.photo_behavior?.scene_type}
+                          </span>
                         </div>
                       )}
 
@@ -913,33 +1158,33 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => navigateTo("forensics")}
-                            className="outline-button"
+                            className="outline-button inline-flex items-center gap-1.5"
                           >
-                            ◈ Open Forensic Toolkit (ELA & FFT) →
+                            <Microscope size={14} /> Open Forensic Toolkit
                           </button>
-                          {file && (
+                          {(file || imageUrl.trim()) && (
                             <button
                               type="button"
                               onClick={() => navigateTo("privacy")}
-                              className="outline-button"
+                              className="outline-button inline-flex items-center gap-1.5"
                             >
-                              🛡 Strip EXIF / Metadata →
+                              <ShieldCheck size={14} /> Strip EXIF / Metadata
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={() => navigateTo("copilot")}
-                            className="outline-button"
+                            className="outline-button inline-flex items-center gap-1.5"
                           >
-                            ✦ Ask Gemini AI Copilot →
+                            <Sparkles size={14} /> Ask Gemini AI Copilot
                           </button>
                           {file && (
                             <button
                               type="button"
                               onClick={sendActiveToRobustness}
-                              className="outline-button"
+                              className="outline-button inline-flex items-center gap-1.5"
                             >
-                              ⚗ Stress-Test in Lab →
+                              <FlaskConical size={14} /> Stress-Test in Lab
                             </button>
                           )}
                           <button
@@ -954,9 +1199,9 @@ export default function App() {
                                 setError(err.message || "PDF download failed.");
                               }
                             }}
-                            className="primary-button ml-auto"
+                            className="primary-button ml-auto inline-flex items-center gap-1.5"
                           >
-                            ↓ Download Certified PDF
+                            <Download size={14} /> Download Certified PDF
                           </button>
                         </div>
                       </div>
@@ -983,13 +1228,28 @@ export default function App() {
             {activeSection === "forensics" && (
               <ForensicsSection
                 sharedFile={file}
+                sharedImageUrl={imageUrl}
                 sharedForensics={result?.forensics || null}
                 onScanSaved={notifyHistoryUpdated}
+                onSendToPrivacy={(targetFile) => {
+                  if (targetFile) setFile(targetFile);
+                  navigateTo("privacy");
+                }}
               />
             )}
 
             {/* SECTION 5: DEDICATED EXIF & PRIVACY STRIPPER */}
-            {activeSection === "privacy" && <PrivacyStripperSection sharedFile={file} />}
+            {activeSection === "privacy" && (
+              <PrivacyStripperSection
+                sharedFile={file}
+                sharedImageUrl={imageUrl}
+                onUseCleanInDetector={(cleanFile) => {
+                  setInputSource("file");
+                  selectFile(cleanFile);
+                  navigateTo("image");
+                }}
+              />
+            )}
 
             {/* SECTION 6: MODEL COMPARISON */}
             {activeSection === "compare" && (
@@ -1039,12 +1299,41 @@ export default function App() {
           </main>
 
           <footer className="footer">
-            <div className="footer-brand">◈ CIVICAL</div>
+            <div className="footer-brand">
+              <ShieldCheck size={16} /> CIVICAL
+            </div>
             <p>Detect with Clarity. Understand the Evidence.</p>
-            <small>Media Authenticity, Forensics, Datasets & Gemini Copilot</small>
+            <small>Media Authenticity, Forensics, Privacy Hygiene & Gemini Copilot</small>
           </footer>
         </div>
       </div>
+
+      {/* Mobile Sticky Bottom Quick Bar */}
+      <nav className="mobile-bottom-nav" aria-label="Quick Mobile Navigation">
+        {MOBILE_QUICK_TABS.map((tab) => {
+          const TabIcon = tab.Icon;
+          const isActive = activeSection === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              className={`mobile-tab-btn ${isActive ? "active" : ""}`}
+              onClick={() => navigateTo(tab.id)}
+            >
+              <TabIcon size={18} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          className={`mobile-tab-btn ${mobileNavOpen ? "active" : ""}`}
+          onClick={() => setMobileNavOpen((prev) => !prev)}
+        >
+          <Menu size={18} />
+          <span>More</span>
+        </button>
+      </nav>
     </div>
   );
 }

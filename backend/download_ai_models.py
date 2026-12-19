@@ -1,8 +1,8 @@
-"""Download the pretrained FP16 AI-Generated Image Detector backbones from Hugging Face.
+"""Download the fine-tuned FP16 AI-Generated Image Detector backbones from Hugging Face.
 
 Populates:
-  - backend/checkpoints/ai_gen_detector/swinv2  (haywoodsloan/ai-image-detector-deploy)
-  - backend/checkpoints/ai_gen_detector/siglip  (Ateeqq/ai-vs-human-image-detector)
+  - backend/checkpoints/ai_gen_detector/swinv2  (ArpanDongare/civical-swinv2)
+  - backend/checkpoints/ai_gen_detector/siglip  (ArpanDongare/civical-siglip)
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ BACKEND_DIR = Path(__file__).resolve().parent
 DEST_ROOT = BACKEND_DIR / "checkpoints" / "ai_gen_detector"
 
 MODELS = [
-    ("swinv2", "haywoodsloan/ai-image-detector-deploy"),
-    ("siglip", "Ateeqq/ai-vs-human-image-detector"),
+    ("swinv2", "ArpanDongare/civical-swinv2"),
+    ("siglip", "ArpanDongare/civical-siglip"),
 ]
 
 
@@ -48,6 +48,7 @@ def main() -> None:
             model_id,
             dtype=torch.float16,
             low_cpu_mem_usage=True,
+            use_kernels=False,
         )
         processor.save_pretrained(str(tmp_dir))
         model.save_pretrained(str(tmp_dir), safe_serialization=True)

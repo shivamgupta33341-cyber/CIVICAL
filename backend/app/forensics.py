@@ -42,7 +42,7 @@ AI_SOFTWARE_PATTERNS = [
     (
         "Stable Diffusion / SDXL",
         re.compile(
-            r"stable[\s_-]?diffusion|automatic1111|sdxl|\bsd3\b|invokeai|fooocus|swarmui|civitai|dreamstudio|novelai",
+            r"stable[\s_-]?diffusion|automatic1111|sdxl|\bsd3\b|invokeai|fooocus|swarmui|civitai|dreamstudio|novelai|steps:\s*\d+,\s*sampler:|cfg\s+scale:\s*[\d.]+",
             re.I,
         ),
     ),
@@ -246,6 +246,8 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
     detected_tools: list[str] = []
     has_exif = False
     has_gps = False
+    has_icc_profile = False
+    total_exif_tags = 0
     img_format = "UNKNOWN"
     color_mode = "UNKNOWN"
     dimensions = [0, 0]
@@ -256,6 +258,27 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
         dimensions = [int(img.width), int(img.height)]
 
         exif = img.getexif()
+        total_exif_tags = len(exif) if exif else 0
+        allowed_exif_tags = {
+            "Make",
+            "Model",
+            "Software",
+            "DateTime",
+            "DateTimeOriginal",
+            "DateTimeDigitized",
+            "Artist",
+            "Copyright",
+            "ImageDescription",
+            "LensMake",
+            "LensModel",
+            "ExposureTime",
+            "FNumber",
+            "ISOSpeedRatings",
+            "FocalLength",
+            "UserComment",
+            "CameraOwnerName",
+            "BodySerialNumber",
+        }
         if exif and len(exif) > 0:
             has_exif = True
             for tag_id, value in exif.items():
@@ -263,28 +286,50 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
                 if tag_name == "GPSInfo":
                     has_gps = True
                     continue
-                if tag_name in {
-                    "Make",
-                    "Model",
-                    "Software",
-                    "DateTime",
-                    "DateTimeOriginal",
-                    "Artist",
-                    "ImageDescription",
-                    "LensModel",
-                }:
+                if tag_name in allowed_exif_tags:
                     text = str(value).strip()
                     if text:
                         exif_summary[tag_name] = text[:160]
 
+            # Walk Exif SubIFD (0x8769) for camera/lens/timestamp/serial tags
+            try:
+                sub_ifd = exif.get_ifd(0x8769) if hasattr(exif, "get_ifd") else {}
+                if isinstance(sub_ifd, dict):
+                    total_exif_tags += len(sub_ifd)
+                    for tag_id, value in sub_ifd.items():
+                        tag_name = ExifTags.TAGS.get(tag_id, str(tag_id))
+                        if tag_name in allowed_exif_tags:
+                            text = str(value).strip()
+                            if text:
+                                exif_summary.setdefault(tag_name, text[:160])
+            except Exception:
+                pass
+
+            # Walk GPS IFD (0x8825) cleanly for privacy audit
+            try:
+                gps_ifd = exif.get_ifd(0x8825) if hasattr(exif, "get_ifd") else {}
+                if isinstance(gps_ifd, dict) and gps_ifd:
+                    has_gps = True
+                    total_exif_tags += len(gps_ifd)
+                    for tag_id, value in gps_ifd.items():
+                        gps_name = ExifTags.GPSTAGS.get(tag_id, f"GPS_{tag_id}")
+                        if gps_name in {"GPSLatitude", "GPSLongitude", "GPSAltitude", "GPSDateStamp"}:
+                            exif_summary[gps_name] = str(value)[:120]
+            except Exception:
+                pass
+
+        skip_binary_keys = {"exif", "icc_profile", "photoshop", "mpo"}
+        has_icc_profile = "icc_profile" in {str(k).lower() for k in (img.info or {}).keys()}
         for key, val in (img.info or {}).items():
+            key_str = str(key)
+            if key_str.lower() in skip_binary_keys:
+                continue
             if isinstance(val, (str, bytes)):
                 text = (
                     val.decode("utf-8", errors="ignore")
                     if isinstance(val, bytes)
                     else val
-                ).strip()
-                key_str = str(key)
+                ).replace("\x00", " ").strip()
                 if text and len(png_chunks) < 30 and (
                     key_str.lower()
                     in {
@@ -299,13 +344,14 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
                         "author",
                         "creator",
                         "xml:com.adobe.xmp",
+                        "xmp",
                     }
                     or any(
                         tok in text.lower()
                         for tok in ("ai", "diffusion", "midjourney", "c2pa", "trainedalgorithmic", "google", "openai", "flux", "comfy")
                     )
                 ):
-                    png_chunks[key_str] = text[:240]
+                    png_chunks[key_str] = text[:260]
 
     # Scan header/XMP/JUMBF byte windows (stop before JPEG Start-of-Scan entropy 0xFFDA)
     scan_limit = raw_bytes[:262_144]
@@ -342,6 +388,8 @@ def inspect_metadata(raw_bytes: bytes) -> dict[str, Any]:
         "has_exif": has_exif,
         "has_gps": has_gps,
         "has_camera_exif": has_camera_exif,
+        "has_icc_profile": has_icc_profile,
+        "total_exif_tags": total_exif_tags,
         "exif": exif_summary,
         "text_chunks": png_chunks,
         "detected_software_markers": detected_tools,
@@ -486,6 +534,7 @@ def strip_image_metadata(
         target_mode = "RGBA" if (orig_fmt in {"PNG", "WEBP"} and transposed.mode in {"RGBA", "LA", "PA"}) else "RGB"
         converted = transposed.convert(target_mode)
         clean_img = Image.frombytes(converted.mode, converted.size, converted.tobytes())
+        clean_img.info.clear()
 
     out_buf = io.BytesIO()
     stem = Path(original_filename).stem or "image"

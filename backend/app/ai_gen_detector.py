@@ -27,14 +27,11 @@ AI_GEN_CHECKPOINT_DIR = BACKEND_DIR / "checkpoints" / "ai_gen_detector"
 SWINV2_DIR = AI_GEN_CHECKPOINT_DIR / "swinv2"
 SIGLIP_DIR = AI_GEN_CHECKPOINT_DIR / "siglip"
 
-# Empirically calibrated gated log-odds fusion weights:
-# SwinV2 (haywoodsloan/ai-image-detector-deploy) has low false positives on
-# authentic camera photos; SigLIP has strong synthetic recall (~99%) but spikes on
-# real portraits/JPEGs (~48% FPR), so its influence is damped whenever SwinV2 < 10%.
-SWINV2_GATE_LOGIT = -2.2
-LOW_GATE_SIGLIP_WEIGHT = 0.08
-STANDARD_SIGLIP_WEIGHT = 0.30
-LOGIT_CALIBRATION_BIAS = 0.0
+# Validation-calibrated log-odds fusion weights for the fine-tuned SwinV2 + SigLIP checkpoints:
+# Fitted strictly on unseen validation samples (AUC = 0.9246 val / 0.9111 unseen held-out).
+SWINV2_LOGIT_WEIGHT = 0.5815
+SIGLIP_LOGIT_WEIGHT = 0.6883
+LOGIT_CALIBRATION_BIAS = -0.1400
 
 _load_lock = threading.Lock()
 _loaded_pair: tuple[Any, Any, int, Any, Any, int, torch.device] | None = None
@@ -94,9 +91,12 @@ def _load_single_backbone(
     model = AutoModelForImageClassification.from_pretrained(
         str(model_dir),
         local_files_only=True,
+        use_kernels=False,
         dtype=dtype,
         low_cpu_mem_usage=True,
     )
+    if hasattr(model, "use_kernels"):
+        model.use_kernels = False
     model.to(device)
     model.eval()
     ai_idx = _find_ai_label_index(getattr(model.config, "id2label", {}) or {})
@@ -218,14 +218,10 @@ def predict_ai_generated(image_bgr: np.ndarray) -> dict[str, Any]:
             rgb_image, sig_proc, sig_mdl, sig_ai_idx, device
         )
 
-    sig_weight = (
-        LOW_GATE_SIGLIP_WEIGHT
-        if lo_swin < SWINV2_GATE_LOGIT
-        else STANDARD_SIGLIP_WEIGHT
-    )
-    swin_weight = 1.0 - sig_weight
     fused_log_odds = (
-        swin_weight * lo_swin + sig_weight * lo_sig + LOGIT_CALIBRATION_BIAS
+        SWINV2_LOGIT_WEIGHT * lo_swin
+        + SIGLIP_LOGIT_WEIGHT * lo_sig
+        + LOGIT_CALIBRATION_BIAS
     )
     ai_prob = _sigmoid(fused_log_odds)
 

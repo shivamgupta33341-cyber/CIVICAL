@@ -8,16 +8,30 @@ authentic camera photographs.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 
 DEFAULT_THRESHOLD = 50.0
 DEFAULT_UNCERTAINTY_MARGIN = 15.0
 
-# XceptionNet generalizes markedly better on real portraits (lower FPR than EfficientNet-B4)
-# while preserving higher AUC on UADFV (0.959 vs 0.920).
-XCEPTION_WEIGHT = 0.65
-EFFICIENTNET_WEIGHT = 0.35
+# Validation-calibrated face CNN blend (XceptionNet 0.4103 + EfficientNet-B4 0.3101 log-odds share)
+XCEPTION_WEIGHT = 0.57
+EFFICIENTNET_WEIGHT = 0.43
+
+HYBRID_FACE_LOGIT_WEIGHT = 0.58
+HYBRID_AIGEN_LOGIT_WEIGHT = 0.76
+HYBRID_LOGIT_BIAS = -0.12
+
+
+def _pct_to_logit(pct: float) -> float:
+    p = max(1e-4, min(1.0 - 1e-4, pct / 100.0))
+    return math.log(p / (1.0 - p))
+
+
+def _logit_to_pct(z: float) -> float:
+    z = max(-20.0, min(20.0, z))
+    return 100.0 / (1.0 + math.exp(-z))
 
 
 def calibrate_prediction(
@@ -74,22 +88,47 @@ def calibrate_prediction(
         face_agreement = "Single Model (EfficientNet-B4)"
         score_source = "efficientnet_only"
 
-    candidates = [v for v in (face_score, ai_val, prov_val) if v is not None]
-    if not candidates:
-        raise ValueError("At least one model score is required for calibration")
+    if face_score is not None and ai_val is not None:
+        # Bayesian log-odds fusion across facial deepfake CNNs and full-scene AI-Gen ViTs
+        fused_z = (
+            HYBRID_FACE_LOGIT_WEIGHT * _pct_to_logit(face_score)
+            + HYBRID_AIGEN_LOGIT_WEIGHT * _pct_to_logit(ai_val)
+            + HYBRID_LOGIT_BIAS
+        )
+        ensemble_raw = _logit_to_pct(fused_z)
 
-    ensemble = round(max(0.0, min(100.0, max(candidates))), 2)
+        # Preserve strong localized face-swap detection when both face CNNs strongly agree
+        if (
+            xception_pct is not None
+            and efficientnet_pct is not None
+            and min(float(xception_pct), float(efficientnet_pct)) >= 72.0
+        ):
+            ensemble_raw = max(ensemble_raw, 0.90 * face_score)
+
+        # Preserve strong full-scene generative detection when AI-Gen ViTs are decisive
+        if ai_val >= 86.0 and face_score >= 38.0:
+            ensemble_raw = max(ensemble_raw, 0.92 * ai_val)
+
+        if prov_val is not None:
+            ensemble_raw = max(ensemble_raw, prov_val)
+        ensemble = round(max(0.0, min(100.0, ensemble_raw)), 2)
+    else:
+        candidates = [v for v in (face_score, ai_val, prov_val) if v is not None]
+        if not candidates:
+            raise ValueError("At least one model score is required for calibration")
+        ensemble = round(max(0.0, min(100.0, max(candidates))), 2)
 
     cross_disagreement = False
     if (
         face_score is not None
         and face_score < 22.0
         and swin_val is not None
-        and swin_val < 50.0
+        and swin_val < 40.0
+        and (ai_val is None or ai_val < 65.0)
         and prov_val is None
         and ensemble > 56.0
     ):
-        # Authentic face consensus + SwinV2 < 50% overrides isolated SigLIP portrait false positives
+        # Authentic face consensus + SwinV2 natural overrides borderline uncertainty
         ensemble = 56.0
         cross_disagreement = True
 

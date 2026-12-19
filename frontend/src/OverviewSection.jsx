@@ -1,244 +1,263 @@
+import {
+  ArrowRight,
+  BarChart3,
+  Cpu,
+  Database,
+  Film,
+  FlaskConical,
+  GitCompareArrows,
+  History,
+  Layers,
+  Microscope,
+  ScanFace,
+  ShieldCheck,
+  Sparkles,
+  Wand2,
+} from "lucide-react";
+
+const TOOL_CARDS = [
+  {
+    group: "Detect & Verify",
+    items: [
+      {
+        id: "image",
+        Icon: ScanFace,
+        title: "Image Deepfake Check",
+        desc: "Behavior-guided Hybrid Ensemble fusing XceptionNet, EfficientNet-B4, SwinV2, SigLIP & Grad-CAM.",
+        action: "Check an Image",
+        badge: "Smart Engine",
+      },
+      {
+        id: "batch",
+        Icon: Layers,
+        title: "Batch Image Checker",
+        desc: "Analyze up to 30 images in parallel with CSV/JSON summaries & per-model agreement.",
+        action: "Open Batch",
+      },
+      {
+        id: "video",
+        Icon: Film,
+        title: "Video Deepfake Check",
+        desc: "Sample timeline frames (MP4 up to 20s) with peak suspicious Grad-CAM inspection.",
+        action: "Inspect Video",
+      },
+    ],
+  },
+  {
+    group: "Forensics & Privacy",
+    items: [
+      {
+        id: "forensics",
+        Icon: Microscope,
+        title: "Forensic Toolkit",
+        desc: "Error Level Analysis (ELA), 2D FFT spectrum, sensor noise profile, and SubIFD/AI chunk inspection.",
+        action: "Open Forensics",
+      },
+      {
+        id: "privacy",
+        Icon: ShieldCheck,
+        title: "EXIF & Privacy Stripper",
+        desc: "Audit GPS coordinates, camera hardware serials & AI prompt chunks, then download a verified clean copy.",
+        action: "Sanitize Photo",
+        badge: "Verified Clean",
+      },
+    ],
+  },
+  {
+    group: "Models, Stress & Datasets",
+    items: [
+      {
+        id: "compare",
+        Icon: GitCompareArrows,
+        title: "Model Comparison",
+        desc: "Side-by-side XceptionNet vs EfficientNet-B4 Grad-CAM disagreement matrix.",
+        action: "Compare Models",
+      },
+      {
+        id: "robustness",
+        Icon: FlaskConical,
+        title: "Robustness Stress Lab",
+        desc: "Test score stability across JPEG compression, blur, resize, crop, and noise.",
+        action: "Run Stress Lab",
+      },
+      {
+        id: "datasets",
+        Icon: Database,
+        title: "Datasets & Live Eval",
+        desc: "Browse CIPLab, OpenRL Diffusion/InsightFace, UADFV & custom sets with ROC metrics.",
+        action: "Explore Datasets",
+      },
+      {
+        id: "accuracy",
+        Icon: BarChart3,
+        title: "UADFV Benchmarks",
+        desc: "Frame & video accuracy telemetry across pretrained and fine-tuned models.",
+        action: "View Metrics",
+      },
+    ],
+  },
+  {
+    group: "Assistant & Audit",
+    items: [
+      {
+        id: "copilot",
+        Icon: Sparkles,
+        title: "Gemini Forensic Copilot",
+        desc: "Interactive case synthesis and plain-language authenticity walkthrough powered by Gemini.",
+        action: "Open Copilot",
+      },
+      {
+        id: "history",
+        Icon: History,
+        title: "Scan History & Logs",
+        desc: "Searchable authenticity ledger with verdicts, SHA-256 hashes, and timestamps.",
+        action: "View History",
+      },
+    ],
+  },
+];
+
 export default function OverviewSection({
   backendInfo,
   onNavigate,
   hasActiveFile,
   activeFileName,
 }) {
-  const groups = [
-    {
-      title: "Detect & Verify",
-      subtitle: "Neural deepfake detection with calibrated verdicts and Grad-CAM",
-      items: [
-        {
-          id: "image",
-          icon: "◎",
-          title: "Image Deepfake Check",
-          desc: "Check uploaded photos, public URLs, or live webcam snapshots with 5-point landmarks & Grad-CAM slider.",
-        },
-        {
-          id: "batch",
-          icon: "▤",
-          title: "Batch Image Checker",
-          desc: "Scan up to 30 images together, filter Real/Uncertain/Fake results, and export CSV or PDF.",
-        },
-        {
-          id: "video",
-          icon: "▶",
-          title: "Video Deepfake Check",
-          desc: "Sample MP4 frames with MTCNN/Haar alignment, frame timeline chart, and peak-frame Grad-CAM.",
-        },
-      ],
-    },
-    {
-      title: "Forensics & Privacy",
-      subtitle: "Model-agnostic checks that work on any image — with or without faces",
-      items: [
-        {
-          id: "forensics",
-          icon: "◈",
-          title: "Forensic Toolkit (ELA & FFT)",
-          desc: "Inspect Error Level Analysis heatmaps, 2D FFT spectral peaks, and local sensor noise consistency.",
-        },
-        {
-          id: "privacy",
-          icon: "🛡",
-          title: "EXIF & Privacy Stripper",
-          desc: "Inspect camera/AI generator tags, GPS flags, SHA-256 hash, and download a metadata-free copy.",
-        },
-      ],
-    },
-    {
-      title: "Models, Stress-Testing & Datasets",
-      subtitle: "Compare architectures, simulate social-media compression, and benchmark datasets",
-      items: [
-        {
-          id: "compare",
-          icon: "⇄",
-          title: "Side-by-Side Model Comparison",
-          desc: "Compare XceptionNet and EfficientNet-B4 on identical MTCNN-aligned crops with dual Grad-CAMs.",
-        },
-        {
-          id: "robustness",
-          icon: "⚗",
-          title: "Robustness Stress-Test Lab",
-          desc: "Measure score stability across JPEG compression, downscaling, Gaussian blur, and noise.",
-        },
-        {
-          id: "datasets",
-          icon: "▦",
-          title: "Datasets & Live Evaluation",
-          desc: "Browse 4 curated Real/Fake datasets (614 images), upload custom sets, and run live ROC/confusion benchmarks.",
-        },
-        {
-          id: "accuracy",
-          icon: "◔",
-          title: "UADFV Reference Metrics",
-          desc: "View static UADFV confusion matrices, ROC curves, and exportable validation report.",
-        },
-      ],
-    },
-    {
-      title: "AI Assistant & Audit Logs",
-      subtitle: "Plain-English explanations with Gemini Vision and local scan history",
-      items: [
-        {
-          id: "copilot",
-          icon: "✦",
-          title: "Gemini AI Forensic Copilot",
-          desc: "Multimodal visual artifact review, plain-language case briefings, and interactive Q&A chat.",
-        },
-        {
-          id: "history",
-          icon: "◷",
-          title: "Scan History Dashboard",
-          desc: "Review past image, video, batch, forensic, and benchmark runs stored locally in SQLite.",
-        },
-      ],
-    },
-  ];
+  const deviceLabel = (backendInfo?.device || "Checking...").toUpperCase();
+  const datasetCount = backendInfo?.datasets_available ?? 4;
+  const historyCount = backendInfo?.history_count ?? 0;
+  const llmMode = backendInfo?.llm_ready ? "Gemini Cloud Live" : "Offline Guided Mode";
+  const aiGenReady = Boolean(backendInfo?.ai_gen_detector_available);
 
   return (
-    <section className="mx-auto max-w-6xl px-5 py-8 text-[var(--c-ink)]">
-      {/* Compact Humanized Hero Banner */}
-      <div className="h-card p-6 md:p-8 mb-8">
-        <div className="grid gap-8 lg:grid-cols-12 items-center">
-          <div className="lg:col-span-7">
-            <div className="eyebrow">
-              <span className="live-dot" />
-              HUMAN-CENTERED MEDIA AUTHENTICITY STUDIO
+    <section className="section-stack">
+      <div className="hero-card hero-showcase">
+        <div className="hero-copy">
+          <div className="hero-badge">
+            <span className="pulse-dot" /> Human-Centered Media Authenticity Studio
+          </div>
+          <h2>Understand What’s Real, With Calm Clarity.</h2>
+          <p className="hero-desc">
+            CIVICAL combines four fine-tuned neural detectors (<strong>XceptionNet</strong>,{" "}
+            <strong>EfficientNet-B4</strong>, <strong>SwinV2</strong>, and <strong>SigLIP</strong>),
+            automatic photo-behavior engine routing, pixel-level ELA/FFT forensics, and verified EXIF
+            privacy stripping.
+          </p>
+
+          <div className="hero-cta-row">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => onNavigate("image")}
+            >
+              <ScanFace size={17} /> Start Image Check <ArrowRight size={15} />
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => onNavigate("forensics")}
+            >
+              <Microscope size={16} /> Forensic Toolkit
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => onNavigate("privacy")}
+            >
+              <ShieldCheck size={16} /> EXIF Stripper
+            </button>
+          </div>
+
+          <div className="hero-feature-pills">
+            <span>
+              <Wand2 size={13} /> Behavior-Based Engine Advisor
+            </span>
+            <span>
+              <Cpu size={13} /> {aiGenReady ? "4-Model Hybrid AI Ready" : "Core CNN Suite Ready"}
+            </span>
+            <span>
+              <ShieldCheck size={13} /> Mobile-Ready Atelier UI
+            </span>
+          </div>
+        </div>
+
+        <div className="hero-summary-card">
+          <div className="summary-head">
+            <span>Live System Telemetry</span>
+            <span className={`tag-badge ${backendInfo ? "online-tag" : ""}`}>
+              {backendInfo?.status || "connecting"}
+            </span>
+          </div>
+          <div className="summary-grid">
+            <div className="summary-tile">
+              <span>Inference Runtime</span>
+              <strong>{deviceLabel}</strong>
             </div>
+            <div className="summary-tile">
+              <span>Benchmark Sets</span>
+              <strong>{datasetCount} Curated</strong>
+            </div>
+            <div className="summary-tile">
+              <span>Copilot Engine</span>
+              <strong>{llmMode}</strong>
+            </div>
+            <div className="summary-tile">
+              <span>Logged Audits</span>
+              <strong>{historyCount} Scans</strong>
+            </div>
+          </div>
 
-            <h1 className="mt-4 font-editorial text-3xl sm:text-5xl font-bold leading-tight text-[var(--c-ink)]">
-              Understand What’s Real,{" "}
-              <span className="text-[var(--c-accent)]">With Calm Clarity.</span>
-            </h1>
-
-            <p className="mt-4 text-sm sm:text-base leading-relaxed text-[var(--c-muted)] max-w-2xl">
-              Every tool in CIVICAL now lives in its own focused section — pick a specific check
-              below for deepfake detection, ELA/FFT forensics, EXIF privacy scrubbing, dataset
-              benchmarking, or Gemini AI guidance.
-            </p>
-
-            <div className="mt-6 flex flex-wrap gap-3">
+          {hasActiveFile && (
+            <div className="active-file-banner">
+              <span>
+                Active photo: <strong>{activeFileName}</strong>
+              </span>
               <button
                 type="button"
+                className="link-btn"
                 onClick={() => onNavigate("image")}
-                className="primary-button"
               >
-                Start Image Check →
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate("datasets")}
-                className="outline-button"
-              >
-                Explore Datasets
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate("copilot")}
-                className="outline-button"
-              >
-                ✦ Open AI Copilot
+                Inspect <ArrowRight size={13} />
               </button>
             </div>
-          </div>
-
-          <div className="lg:col-span-5">
-            <div className="rounded-2xl border border-[var(--c-border)] bg-[var(--c-surface-soft)] p-5 space-y-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-bold uppercase tracking-wider text-[var(--c-muted)]">
-                  System Snapshot
-                </span>
-                <span className={`status ${backendInfo.status}`}>
-                  ● {backendInfo.status === "online" ? "Online" : backendInfo.status}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <SnapshotStat
-                  label="Compute Device"
-                  value={backendInfo.device ? backendInfo.device.toUpperCase() : "Checking"}
-                />
-                <SnapshotStat
-                  label="Benchmark Datasets"
-                  value={`${backendInfo.datasets_count ?? 4} Sets`}
-                />
-                <SnapshotStat
-                  label="Gemini Copilot"
-                  value={backendInfo.llm_configured ? "Live Key Set" : "Offline Ready"}
-                />
-                <SnapshotStat
-                  label="Recorded Scans"
-                  value={`${backendInfo.history_count ?? 0} Logged`}
-                />
-              </div>
-
-              {hasActiveFile && (
-                <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <span className="truncate text-[var(--c-muted)]">
-                    Active image: <strong className="text-[var(--c-ink)]">{activeFileName}</strong>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate("image")}
-                    className="shrink-0 font-bold text-[var(--c-accent-text)] hover:underline"
-                  >
-                    View →
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Categorized Dedicated Sections Directory */}
-      <div className="space-y-8">
-        {groups.map((group) => (
-          <div key={group.title}>
-            <div className="mb-4">
-              <h2 className="font-editorial text-xl font-bold text-[var(--c-ink)]">
-                {group.title}
-              </h2>
-              <p className="text-xs text-[var(--c-muted)]">{group.subtitle}</p>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {group.items.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onNavigate(item.id)}
-                  className="group h-card p-5 text-left transition hover:-translate-y-0.5 hover:border-[var(--c-accent)]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="feature-icon">{item.icon}</span>
-                    <span className="text-xs font-bold text-[var(--c-accent-text)] opacity-0 transition group-hover:opacity-100">
-                      Open →
-                    </span>
-                  </div>
-                  <h3 className="mt-4 text-base font-bold text-[var(--c-ink)]">
-                    {item.title}
-                  </h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--c-muted)]">
-                    {item.desc}
-                  </p>
-                </button>
-              ))}
-            </div>
+      {TOOL_CARDS.map((group) => (
+        <div key={group.group} className="tool-group-block">
+          <div className="group-header-row">
+            <h3>{group.group}</h3>
           </div>
-        ))}
-      </div>
+          <div className="tool-cards-grid">
+            {group.items.map((tool) => {
+              const Icon = tool.Icon;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  className="tool-nav-card"
+                  onClick={() => onNavigate(tool.id)}
+                >
+                  <div className="tool-card-top">
+                    <span className="tool-icon-box">
+                      <Icon size={20} strokeWidth={2} />
+                    </span>
+                    <div className="tool-top-right">
+                      {tool.badge && <span className="tool-badge">{tool.badge}</span>}
+                      <span className="tool-arrow">
+                        {tool.action} <ArrowRight size={13} />
+                      </span>
+                    </div>
+                  </div>
+                  <h4>{tool.title}</h4>
+                  <p>{tool.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
     </section>
-  );
-}
-
-function SnapshotStat({ label, value }) {
-  return (
-    <div className="rounded-xl border border-[var(--c-border)] bg-[var(--c-surface)] p-3">
-      <p className="text-[11px] text-[var(--c-muted)]">{label}</p>
-      <p className="mt-1 text-sm font-bold text-[var(--c-ink)]">{value}</p>
-    </div>
   );
 }

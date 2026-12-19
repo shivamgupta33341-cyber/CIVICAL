@@ -55,6 +55,7 @@ from .dataset_service import (
     register_local_folder,
     resolve_sample_file,
 )
+from .engine_advisor import advise_ai_engine
 from .forensics import analyze_image_forensics, inspect_metadata, strip_image_metadata
 from .history import (
     clear_history,
@@ -121,7 +122,19 @@ app.add_middleware(
     allow_origin_regex=CORS_ORIGIN_REGEX or None,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition", "X-Clean-SHA256", "X-Original-SHA256"],
+    expose_headers=[
+        "Content-Disposition",
+        "X-Clean-SHA256",
+        "X-Original-SHA256",
+        "X-Original-Bytes",
+        "X-Clean-Bytes",
+        "X-Removed-Exif-Count",
+        "X-Removed-GPS",
+        "X-Removed-Chunks-Count",
+        "X-Verified-Clean",
+        "X-Original-Format",
+        "X-Clean-Format",
+    ],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1024)
 
@@ -954,11 +967,6 @@ def _run_unified_image_pipeline(
 ) -> dict[str, Any]:
     detector_norm = "haar" if detector.lower() == "haar" else "mtcnn"
     raw_mode = model_mode.lower()
-    mode_norm = (
-        raw_mode
-        if raw_mode in {"xception", "efficientnet", "ensemble", "ai_gen"}
-        else "ensemble"
-    )
     threshold = max(5.0, min(95.0, float(threshold)))
     evidence_sha256 = hashlib.sha256(data).hexdigest()
     analyzed_at_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -969,6 +977,26 @@ def _run_unified_image_pipeline(
         if forensics_payload
         else inspect_metadata(data)
     ) or {}
+
+    engine_recommendation: dict[str, Any] | None = None
+    if raw_mode == "auto":
+        engine_recommendation = advise_ai_engine(
+            image,
+            data,
+            mtcnn_detector=mtcnn_detector,
+            haar_detector=face_detector,
+            metadata=meta_probe,
+            ai_gen_available=is_ai_gen_detector_available(),
+        )
+        mode_norm = engine_recommendation["recommended_engine"]
+        if engine_recommendation.get("recommended_detector") in {"mtcnn", "haar"}:
+            detector_norm = engine_recommendation["recommended_detector"]
+    else:
+        mode_norm = (
+            raw_mode
+            if raw_mode in {"xception", "efficientnet", "ensemble", "ai_gen"}
+            else "ensemble"
+        )
     has_provenance = bool(
         forensics_payload.get("has_ai_provenance_marker")
         if forensics_payload
@@ -1048,6 +1076,8 @@ def _run_unified_image_pipeline(
             "analyzed_at_utc": analyzed_at_utc,
             "faces": [],
             "forensics": forensics_payload,
+            "engine_recommendation": engine_recommendation,
+            "requested_model_mode": raw_mode,
             "note": (
                 "Full-scene AI-generated image analysis evaluated diffusion/generative patterns "
                 "and metadata provenance across the entire photo."
@@ -1145,6 +1175,8 @@ def _run_unified_image_pipeline(
                 "analyzed_at_utc": analyzed_at_utc,
                 "faces": [],
                 "forensics": forensics_payload,
+                "engine_recommendation": engine_recommendation,
+                "requested_model_mode": raw_mode,
                 "note": (
                     "No human face was detected, so face-swap detectors were skipped and "
                     "the neural AI-Generated Photo Detector (SwinV2 + SigLIP) analyzed the full image."
@@ -1199,6 +1231,8 @@ def _run_unified_image_pipeline(
             "analyzed_at_utc": analyzed_at_utc,
             "faces": [],
             "forensics": forensics_payload,
+            "engine_recommendation": engine_recommendation,
+            "requested_model_mode": raw_mode,
             "note": (
                 "No human face was detected in this image. Deepfake face detectors were skipped "
                 "and model-agnostic forensic signals (ELA, 2D FFT, noise consistency, EXIF/XMP metadata) "
@@ -1274,6 +1308,8 @@ def _run_unified_image_pipeline(
         "analyzed_at_utc": analyzed_at_utc,
         "faces": results,
         "forensics": forensics_payload,
+        "engine_recommendation": engine_recommendation,
+        "requested_model_mode": raw_mode,
         "note": (
             "Hybrid verdict evaluates both facial deepfake models (XceptionNet + EfficientNet-B4) "
             "and full-scene AI-generated photo detection (SwinV2 + SigLIP) with metadata provenance. "
@@ -1349,6 +1385,40 @@ def analyze_image_url(
         cleanup_low_memory()
 
 
+@app.post("/api/analyze/suggest-engine")
+def suggest_ai_engine_endpoint(
+    file: UploadFile | None = File(default=None),
+    url: str | None = Form(default=None),
+):
+    if file is not None:
+        data = _read_upload_bytes(file, MAX_UPLOAD)
+        filename = file.filename or "image"
+    elif url and url.strip():
+        try:
+            data, filename = fetch_public_image_bytes(url.strip(), MAX_UPLOAD)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not fetch image URL: {exc}") from exc
+    else:
+        raise HTTPException(status_code=400, detail="Upload an image file or provide an image URL.")
+
+    image = _validate_image_bytes(data)
+    with inference_lock:
+        suggestion = advise_ai_engine(
+            image,
+            data,
+            mtcnn_detector=mtcnn_detector,
+            haar_detector=face_detector,
+            ai_gen_available=is_ai_gen_detector_available(),
+        )
+    return {
+        "status": "suggestion_ready",
+        "filename": filename,
+        **suggestion,
+    }
+
+
 @app.post("/api/forensics/analyze")
 def forensics_endpoint(
     file: UploadFile = File(...),
@@ -1387,16 +1457,68 @@ def forensics_endpoint(
     }
 
 
-@app.post("/api/forensics/strip-metadata")
-def strip_metadata_endpoint(file: UploadFile = File(...)):
-    data = _read_upload_bytes(file, MAX_UPLOAD)
-    _validate_image_bytes(data)
+@app.post("/api/forensics/analyze-url")
+def forensics_url_endpoint(
+    url: str = Form(...),
+    save_history: str | None = Form(None),
+):
+    try:
+        data, remote_name = fetch_public_image_bytes(url.strip(), MAX_UPLOAD)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Could not fetch image URL: {exc}") from exc
+
+    image = _validate_image_bytes(data)
+    evidence_sha256 = hashlib.sha256(data).hexdigest()
+    analyzed_at_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    forensics_payload = analyze_image_forensics(image, data)
+
+    if _parse_bool(save_history, True):
+        try:
+            score = forensics_payload["forensic_anomaly_score"]
+            cal = calibrate_prediction(xception_pct=score)
+            record_scan(
+                scan_type="forensics",
+                filename=remote_name,
+                detector="Full Image",
+                model_mode="Forensic Toolkit",
+                fake_score=score,
+                verdict=cal["verdict"],
+                confidence=cal["confidence"],
+                thumbnail=make_thumbnail_data_url(image),
+                details={"indicators": forensics_payload["indicators"], "sha256": evidence_sha256},
+            )
+        except Exception:
+            pass
+
+    return {
+        "status": "forensics_completed",
+        "filename": remote_name,
+        "evidence_sha256": evidence_sha256,
+        "analyzed_at_utc": analyzed_at_utc,
+        **forensics_payload,
+    }
+
+
+def _build_stripped_response(data: bytes, filename: str) -> Response:
+    before_meta = inspect_metadata(data)
     try:
         clean_bytes, media_type, clean_name, clean_sha, orig_sha = strip_image_metadata(
-            data, file.filename or "image.jpg"
+            data, filename
         )
     except Exception as exc:
         raise HTTPException(status_code=422, detail=f"Metadata strip failed: {exc}") from exc
+
+    after_meta = inspect_metadata(clean_bytes)
+    verified_clean = (
+        not after_meta.get("has_exif")
+        and not after_meta.get("has_gps")
+        and len(after_meta.get("text_chunks") or {}) == 0
+    )
+    removed_exif_count = len(before_meta.get("exif") or {})
+    removed_chunks_count = len(before_meta.get("text_chunks") or {})
+    removed_gps = "true" if before_meta.get("has_gps") else "false"
 
     return Response(
         content=clean_bytes,
@@ -1405,8 +1527,35 @@ def strip_metadata_endpoint(file: UploadFile = File(...)):
             "Content-Disposition": f'attachment; filename="{clean_name}"',
             "X-Clean-SHA256": clean_sha,
             "X-Original-SHA256": orig_sha,
+            "X-Original-Bytes": str(len(data)),
+            "X-Clean-Bytes": str(len(clean_bytes)),
+            "X-Removed-Exif-Count": str(removed_exif_count),
+            "X-Removed-GPS": removed_gps,
+            "X-Removed-Chunks-Count": str(removed_chunks_count),
+            "X-Verified-Clean": "true" if verified_clean else "false",
+            "X-Original-Format": str(before_meta.get("format") or "IMAGE"),
+            "X-Clean-Format": str(after_meta.get("format") or "IMAGE"),
         },
     )
+
+
+@app.post("/api/forensics/strip-metadata")
+def strip_metadata_endpoint(file: UploadFile = File(...)):
+    data = _read_upload_bytes(file, MAX_UPLOAD)
+    _validate_image_bytes(data)
+    return _build_stripped_response(data, file.filename or "image.jpg")
+
+
+@app.post("/api/forensics/strip-url")
+def strip_metadata_url_endpoint(url: str = Form(...)):
+    try:
+        data, remote_name = fetch_public_image_bytes(url.strip(), MAX_UPLOAD)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"Could not fetch image URL: {exc}") from exc
+    _validate_image_bytes(data)
+    return _build_stripped_response(data, remote_name)
 
 
 @app.post("/api/robustness/test")
