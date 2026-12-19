@@ -162,22 +162,39 @@ export default function App() {
     return () => stopWebcam();
   }, [stopWebcam]);
 
-  const refreshHealth = useCallback(async () => {
+  const missedHealthRef = useRef(0);
+  const loadingRef = useRef(false);
+
+  useEffect(() => {
+    loadingRef.current = loading;
+  }, [loading]);
+
+  const refreshHealth = useCallback(async ({ force = false } = {}) => {
+    if (!force && loadingRef.current) return;
     const hit = await checkHealthWithFailover();
     if (hit) {
+      missedHealthRef.current = 0;
       setActiveApiBase(hit.base);
       setBackendInfo({
         ...hit.data,
-        status: hit.data.ready ? "online" : "offline",
+        status: hit.data.ready || hit.data.status === "running" ? "online" : "offline",
       });
     } else {
-      setBackendInfo({ status: "offline" });
+      missedHealthRef.current += 1;
+      setBackendInfo((prev) => {
+        if (!force && prev.status === "online" && missedHealthRef.current < 2) {
+          return prev;
+        }
+        return { ...prev, status: "offline" };
+      });
     }
   }, []);
 
   useEffect(() => {
-    Promise.resolve().then(() => refreshHealth());
-    const timer = setInterval(refreshHealth, 15000);
+    Promise.resolve().then(() => refreshHealth({ force: true }));
+    const timer = setInterval(() => {
+      void refreshHealth();
+    }, 25000);
     return () => clearInterval(timer);
   }, [refreshHealth]);
 
@@ -330,20 +347,31 @@ export default function App() {
     setCopiedSha(false);
 
     try {
-      const uploadFile = await prepareImageForUpload(targetFile);
-      const formData = new FormData();
-      formData.append("file", uploadFile);
-      formData.append("detector", detector);
-      formData.append("model_mode", modelMode);
-      formData.append("threshold", String(threshold));
-      formData.append("include_forensics", "true");
-      formData.append("allow_no_face_forensics", "true");
-      formData.append("save_history", "true");
+      const sendAnalyze = async (candidateFile) => {
+        const formData = new FormData();
+        formData.append("file", candidateFile);
+        formData.append("detector", detector);
+        formData.append("model_mode", modelMode);
+        formData.append("threshold", String(threshold));
+        formData.append("include_forensics", "true");
+        formData.append("allow_no_face_forensics", "true");
+        formData.append("save_history", "true");
+        return fetch(`${getApiBase()}/api/analyze/image`, {
+          method: "POST",
+          body: formData,
+        });
+      };
 
-      const response = await fetch(`${getApiBase()}/api/analyze/image`, {
-        method: "POST",
-        body: formData,
-      });
+      const uploadFile = await prepareImageForUpload(targetFile);
+      let response = await sendAnalyze(uploadFile);
+      if (response.status === 413) {
+        const compactFile = await prepareImageForUpload(targetFile, {
+          maxBytes: 2_000_000,
+          maxDim: 1280,
+          preserveMetadata: false,
+        });
+        response = await sendAnalyze(compactFile);
+      }
       if (!response.ok) {
         throw new Error(await readApiError(response, "Analysis failed"));
       }
@@ -480,7 +508,7 @@ export default function App() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={refreshHealth}
+            onClick={() => refreshHealth({ force: true })}
             title="Click to refresh backend status"
             className={`status ${backendInfo.status}`}
           >

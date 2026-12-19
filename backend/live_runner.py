@@ -248,6 +248,11 @@ def main() -> int:
     )
     parser.add_argument("--subdomain", default=None, help="Override with a single Serveo HTTP subdomain")
     parser.add_argument("--port", type=int, default=8001, help="Local FastAPI port")
+    parser.add_argument(
+        "--local-only",
+        action="store_true",
+        help="Run only local FastAPI backend without starting an external Serveo tunnel",
+    )
     args = parser.parse_args()
 
     if args.subdomain:
@@ -276,54 +281,60 @@ def main() -> int:
     sweep_failures = 0
     backoff_round = 0
     try:
-        log(
-            "CIVICAL live runner active -> slots: "
-            + ", ".join(f"https://{s}.serveousercontent.com" for s in subdomains)
-            + f" -> 127.0.0.1:{args.port}"
-        )
-        while not stop_event.is_set():
-            owned_backend = ensure_backend(args.port, owned_backend)
-            if not is_local_backend_healthy(args.port):
-                log("Waiting for local backend before connecting tunnel...")
+        if args.local_only:
+            log(f"CIVICAL local backend runner active -> http://127.0.0.1:{args.port}")
+            while not stop_event.is_set():
+                owned_backend = ensure_backend(args.port, owned_backend)
                 stop_event.wait(5)
-                continue
+        else:
+            log(
+                "CIVICAL live runner active -> slots: "
+                + ", ".join(f"https://{s}.serveousercontent.com" for s in subdomains)
+                + f" -> 127.0.0.1:{args.port}"
+            )
+            while not stop_event.is_set():
+                owned_backend = ensure_backend(args.port, owned_backend)
+                if not is_local_backend_healthy(args.port):
+                    log("Waiting for local backend before connecting tunnel...")
+                    stop_event.wait(5)
+                    continue
 
-            active_subdomain = subdomains[slot_idx]
-            log(f"Connecting Serveo slot [{slot_idx + 1}/{len(subdomains)}]: https://{active_subdomain}.serveousercontent.com")
-            forwarded, reason = run_tunnel_cycle(active_subdomain, args.port, stop_event)
-            if stop_event.is_set():
-                break
+                active_subdomain = subdomains[slot_idx]
+                log(f"Connecting Serveo slot [{slot_idx + 1}/{len(subdomains)}]: https://{active_subdomain}.serveousercontent.com")
+                forwarded, reason = run_tunnel_cycle(active_subdomain, args.port, stop_event)
+                if stop_event.is_set():
+                    break
 
-            if reason == "proactive_recycle":
-                sweep_failures = 0
-                backoff_round = 0
-                wait_seconds = 3
-            elif forwarded:
-                sweep_failures = 0
-                backoff_round = 0
-                wait_seconds = 8
-            else:
-                sweep_failures += 1
-                if len(subdomains) > 1:
-                    slot_idx = (slot_idx + 1) % len(subdomains)
-                if sweep_failures < len(subdomains):
-                    wait_seconds = 3
-                    log(
-                        f"Slot https://{active_subdomain}.serveousercontent.com unavailable ({reason}); "
-                        f"failing over to https://{subdomains[slot_idx]}.serveousercontent.com in {wait_seconds}s..."
-                    )
-                else:
-                    idx = min(backoff_round, len(BACKOFF_SCHEDULE_SECONDS) - 1)
-                    wait_seconds = BACKOFF_SCHEDULE_SECONDS[idx]
-                    backoff_round += 1
+                if reason == "proactive_recycle":
                     sweep_failures = 0
-                    log(f"All Serveo slots unavailable ({reason}); backing off for {wait_seconds}s...")
+                    backoff_round = 0
+                    wait_seconds = 3
+                elif forwarded:
+                    sweep_failures = 0
+                    backoff_round = 0
+                    wait_seconds = 8
+                else:
+                    sweep_failures += 1
+                    if len(subdomains) > 1:
+                        slot_idx = (slot_idx + 1) % len(subdomains)
+                    if sweep_failures < len(subdomains):
+                        wait_seconds = 3
+                        log(
+                            f"Slot https://{active_subdomain}.serveousercontent.com unavailable ({reason}); "
+                            f"failing over to https://{subdomains[slot_idx]}.serveousercontent.com in {wait_seconds}s..."
+                        )
+                    else:
+                        idx = min(backoff_round, len(BACKOFF_SCHEDULE_SECONDS) - 1)
+                        wait_seconds = BACKOFF_SCHEDULE_SECONDS[idx]
+                        backoff_round += 1
+                        sweep_failures = 0
+                        log(f"All Serveo slots unavailable ({reason}); backing off for {wait_seconds}s...")
 
+                    stop_event.wait(wait_seconds)
+                    continue
+
+                log(f"Tunnel cycle ended ({reason}); reconnecting in {wait_seconds}s...")
                 stop_event.wait(wait_seconds)
-                continue
-
-            log(f"Tunnel cycle ended ({reason}); reconnecting in {wait_seconds}s...")
-            stop_event.wait(wait_seconds)
     finally:
         terminate_process(owned_backend)
         if os.name == "nt" and mutex:

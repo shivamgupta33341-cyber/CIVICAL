@@ -1,5 +1,13 @@
 /* CIVICAL Studio Aesthetic Polish, Component Cards & Mobile Responsiveness */
 
+:root {
+  --c-danger: #c63d3d;
+}
+
+[data-theme="dusk"] {
+  --c-danger: #f87171;
+}
+
 html,
 body {
   overflow-x: clip;
@@ -162,7 +170,7 @@ main {
   border: 0;
   border-radius: 14px;
   background: linear-gradient(135deg, var(--c-accent), var(--c-accent-hover, var(--c-accent)));
-  color: #fff;
+  color: var(--c-accent-ink, #fff);
   font-weight: 700;
   font-size: 0.88rem;
   padding: 11px 18px;
@@ -1142,6 +1150,27 @@ main {
 
   .studio-sidebar.mobile-open {
     transform: translateX(0);
+  }
+
+  .studio-sidebar .sidebar-groups-wrap {
+    display: block !important;
+  }
+
+  .studio-sidebar .sidebar-group {
+    display: block !important;
+    margin-bottom: 14px !important;
+  }
+
+  .studio-sidebar .sidebar-group-title {
+    display: block !important;
+    padding: 0 10px 6px !important;
+  }
+
+  .studio-sidebar .sidebar-nav-btn {
+    width: 100% !important;
+    padding: 10px 12px !important;
+    font-size: 13.5px !important;
+    margin-bottom: 3px !important;
   }
 
   .sidebar-mobile-head {

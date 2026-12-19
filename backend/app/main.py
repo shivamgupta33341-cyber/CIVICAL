@@ -1826,6 +1826,202 @@ def detect_batch(
 # Upgraded Video Deepfake Detection
 # -----------------------------
 
+def _analyze_sampled_video_frames(
+    *,
+    sampled_frames: list[tuple[int, float, np.ndarray]],
+    duration: float,
+    filename: str,
+    evidence_sha256: str,
+    detector: str,
+    model_mode: str,
+    threshold: float,
+    do_save: bool,
+    start_time: float,
+    total_sampled_count: int | None = None,
+) -> dict[str, Any]:
+    detector_norm = "mtcnn" if detector.lower() == "mtcnn" else "haar"
+    mode_norm = (
+        model_mode.lower()
+        if model_mode.lower() in {"xception", "efficientnet", "ensemble"}
+        else "xception"
+    )
+    threshold = max(5.0, min(95.0, float(threshold)))
+
+    frame_results: list[dict[str, Any]] = []
+    valid_scores: list[float] = []
+    xception_scores: list[float] = []
+    efficientnet_scores: list[float] = []
+    peak_candidate: tuple[float, np.ndarray, int, float] | None = None
+    first_thumb: str | None = None
+
+    for frame_index, timestamp, frame in sampled_frames:
+        fh, fw = frame.shape[:2]
+        if fh * fw > 16_000_000:
+            raise HTTPException(status_code=413, detail="Video frame resolution too large.")
+        if max(fh, fw) > 1280:
+            vscale = 1280.0 / max(fh, fw)
+            frame = cv2.resize(
+                frame,
+                (max(1, int(round(fw * vscale))), max(1, int(round(fh * vscale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+        if first_thumb is None:
+            first_thumb = make_thumbnail_data_url(frame)
+
+        with inference_lock:
+            if detector_norm == "mtcnn":
+                extracted, total_detected = _extract_faces_mtcnn(frame, max_faces=1)
+            else:
+                extracted, total_detected = _extract_faces_haar(frame, max_faces=1)
+
+            if not extracted:
+                frame_results.append(
+                    {
+                        "frame_index": int(frame_index),
+                        "time_seconds": round(float(timestamp), 2),
+                        "faces_detected": 0,
+                        "fake_class_percentage": None,
+                        "xception_fake_percentage": None,
+                        "efficientnet_fake_percentage": None,
+                        "status": "no_face",
+                    }
+                )
+                continue
+
+            face_item = extracted[0]
+            crop = face_item["crop"]
+            pred = _run_face_models(
+                crop,
+                model_mode=mode_norm,
+                threshold=threshold,
+                with_gradcam=False,
+            )
+
+        x_pct = pred["xception_fake_percentage"]
+        e_pct = pred["efficientnet_fake_percentage"]
+        pct = pred["fake_class_percentage"]
+
+        valid_scores.append(pct)
+        if x_pct is not None:
+            xception_scores.append(x_pct)
+        if e_pct is not None:
+            efficientnet_scores.append(e_pct)
+
+        if peak_candidate is None or pct > peak_candidate[0]:
+            peak_candidate = (pct, crop.copy(), int(frame_index), round(float(timestamp), 2))
+
+        bx, by, bw, bh = [int(round(v)) for v in face_item["bounding_box"]]
+        annotated = frame.copy()
+        cv2.rectangle(annotated, (bx, by), (bx + bw, by + bh), (255, 200, 0), 2)
+
+        preview_width = min(440, annotated.shape[1])
+        scale = preview_width / annotated.shape[1]
+        preview_height = max(1, int(annotated.shape[0] * scale))
+        thumbnail = cv2.resize(annotated, (preview_width, preview_height))
+
+        frame_results.append(
+            {
+                "frame_index": int(frame_index),
+                "time_seconds": round(float(timestamp), 2),
+                "faces_detected": total_detected,
+                "fake_class_percentage": pct,
+                "xception_fake_percentage": x_pct,
+                "efficientnet_fake_percentage": e_pct,
+                "status": "analyzed",
+                "preview": encode_jpeg(thumbnail, quality=84),
+            }
+        )
+
+    if not valid_scores:
+        raise HTTPException(
+            status_code=422,
+            detail="No analyzable faces found in sampled frames. Try a clearer video or MTCNN mode.",
+        )
+
+    clip_x = round(float(np.mean(xception_scores)), 2) if xception_scores else None
+    clip_e = round(float(np.mean(efficientnet_scores)), 2) if efficientnet_scores else None
+    cal = calibrate_prediction(
+        xception_pct=clip_x,
+        efficientnet_pct=clip_e,
+        threshold=threshold,
+    )
+    clip_pct = cal["ensemble_fake_percentage"]
+
+    peak_gradcam = None
+    if peak_candidate is not None:
+        _, peak_crop, peak_idx, peak_ts = peak_candidate
+        with inference_lock:
+            peak_res = _run_face_models(
+                peak_crop, model_mode=mode_norm, threshold=threshold, with_gradcam=True
+            )
+        peak_gradcam = {
+            "frame_index": peak_idx,
+            "time_seconds": peak_ts,
+            "fake_class_percentage": peak_res["fake_class_percentage"],
+            "original_face": peak_res["original_face"],
+            "gradcam_overlay": peak_res["gradcam_overlay"],
+            "heatmap": peak_res["heatmap"],
+        }
+
+    model_label = {
+        "xception": "DeepfakeBench Xception",
+        "efficientnet": "DeepfakeBench EfficientNet-B4",
+        "ensemble": "Dual-Model Ensemble (XceptionNet + EfficientNet-B4)",
+    }[mode_norm]
+
+    sampled_count = total_sampled_count if total_sampled_count is not None else len(sampled_frames)
+
+    if do_save:
+        try:
+            record_scan(
+                scan_type="video",
+                filename=filename or "video.mp4",
+                detector="MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
+                model_mode=model_label,
+                fake_score=clip_pct,
+                xception_score=clip_x,
+                efficientnet_score=clip_e,
+                verdict=cal["verdict"],
+                confidence=cal["confidence"],
+                faces_analyzed=len(valid_scores),
+                thumbnail=first_thumb,
+                details={
+                    "duration_seconds": round(float(duration), 2),
+                    "frames_sampled": sampled_count,
+                    "frames_analyzed": len(valid_scores),
+                },
+            )
+        except Exception:
+            pass
+
+    return {
+        "status": "analysis_completed",
+        "media_type": "video",
+        "model": model_label,
+        "model_mode": mode_norm,
+        "face_detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
+        "device": str(device),
+        "evidence_sha256": evidence_sha256,
+        "analyzed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "duration_seconds": round(float(duration), 2),
+        "frames_sampled": sampled_count,
+        "frames_analyzed": len(valid_scores),
+        "clip_fake_class_score": round(clip_pct / 100.0, 4),
+        "clip_fake_class_percentage": clip_pct,
+        "xception_clip_percentage": clip_x,
+        "efficientnet_clip_percentage": clip_e,
+        "classification": cal["verdict"],
+        "calibration": cal,
+        "peak_frame_gradcam": peak_gradcam,
+        "processing_time_seconds": round(time.perf_counter() - start_time, 2),
+        "frame_results": frame_results,
+        "note": (
+            "Clip-level verdict aggregates sampled frames containing detected faces. "
+            "Grad-CAM is generated on the peak suspicious frame. No temporal recurrent model is used."
+        ),
+    }
+
+
 @app.post("/api/detect/video")
 def detect_video(
     file: UploadFile = File(...),
@@ -1844,21 +2040,10 @@ def detect_video(
     if len(data) < 12 or data[4:8] != b"ftyp":
         raise HTTPException(status_code=400, detail="Only valid MP4 videos are supported.")
 
-    detector_norm = "mtcnn" if detector.lower() == "mtcnn" else "haar"
-    mode_norm = (
-        model_mode.lower()
-        if model_mode.lower() in {"xception", "efficientnet", "ensemble"}
-        else "xception"
-    )
     requested_samples = max(4, min(16, int(sample_count)))
-    threshold = max(5.0, min(95.0, float(threshold)))
-
-    frame_results: list[dict[str, Any]] = []
-    valid_scores: list[float] = []
-    xception_scores: list[float] = []
-    efficientnet_scores: list[float] = []
-    peak_candidate: tuple[float, np.ndarray, int, float] | None = None
-    first_thumb: str | None = None
+    sampled_frames: list[tuple[int, float, np.ndarray]] = []
+    duration = 0.0
+    total_indices = 0
 
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1881,179 +2066,92 @@ def detect_video(
 
                 actual_samples = min(requested_samples, frame_count)
                 indices = np.linspace(0, frame_count - 1, num=actual_samples, dtype=int).tolist()
+                total_indices = len(indices)
 
                 for frame_index in indices:
                     cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_index))
                     success, frame = cap.read()
                     if not success or frame is None:
                         continue
-                    fh, fw = frame.shape[:2]
-                    if fh * fw > 16_000_000:
-                        raise HTTPException(status_code=413, detail="Video frame resolution too large.")
-                    if max(fh, fw) > 1280:
-                        vscale = 1280.0 / max(fh, fw)
-                        frame = cv2.resize(
-                            frame,
-                            (max(1, int(round(fw * vscale))), max(1, int(round(fh * vscale)))),
-                            interpolation=cv2.INTER_AREA,
-                        )
-                    if first_thumb is None:
-                        first_thumb = make_thumbnail_data_url(frame)
-
                     timestamp = round(frame_index / fps, 2)
-
-                    with inference_lock:
-                        if detector_norm == "mtcnn":
-                            extracted, total_detected = _extract_faces_mtcnn(frame, max_faces=1)
-                        else:
-                            extracted, total_detected = _extract_faces_haar(frame, max_faces=1)
-
-                        if not extracted:
-                            frame_results.append(
-                                {
-                                    "frame_index": int(frame_index),
-                                    "time_seconds": timestamp,
-                                    "faces_detected": 0,
-                                    "fake_class_percentage": None,
-                                    "xception_fake_percentage": None,
-                                    "efficientnet_fake_percentage": None,
-                                    "status": "no_face",
-                                }
-                            )
-                            continue
-
-                        face_item = extracted[0]
-                        crop = face_item["crop"]
-                        pred = _run_face_models(
-                            crop,
-                            model_mode=mode_norm,
-                            threshold=threshold,
-                            with_gradcam=False,
-                        )
-
-                    x_pct = pred["xception_fake_percentage"]
-                    e_pct = pred["efficientnet_fake_percentage"]
-                    pct = pred["fake_class_percentage"]
-
-                    valid_scores.append(pct)
-                    if x_pct is not None:
-                        xception_scores.append(x_pct)
-                    if e_pct is not None:
-                        efficientnet_scores.append(e_pct)
-
-                    if peak_candidate is None or pct > peak_candidate[0]:
-                        peak_candidate = (pct, crop.copy(), int(frame_index), timestamp)
-
-                    bx, by, bw, bh = [int(round(v)) for v in face_item["bounding_box"]]
-                    annotated = frame.copy()
-                    cv2.rectangle(annotated, (bx, by), (bx + bw, by + bh), (255, 200, 0), 2)
-
-                    preview_width = min(440, annotated.shape[1])
-                    scale = preview_width / annotated.shape[1]
-                    preview_height = max(1, int(annotated.shape[0] * scale))
-                    thumbnail = cv2.resize(annotated, (preview_width, preview_height))
-
-                    frame_results.append(
-                        {
-                            "frame_index": int(frame_index),
-                            "time_seconds": timestamp,
-                            "faces_detected": total_detected,
-                            "fake_class_percentage": pct,
-                            "xception_fake_percentage": x_pct,
-                            "efficientnet_fake_percentage": e_pct,
-                            "status": "analyzed",
-                            "preview": encode_jpeg(thumbnail, quality=84),
-                        }
-                    )
+                    sampled_frames.append((int(frame_index), timestamp, frame))
             finally:
                 cap.release()
 
-        if not valid_scores:
-            raise HTTPException(
-                status_code=422,
-                detail="No analyzable faces found in sampled frames. Try a clearer video or MTCNN mode.",
-            )
-
-        clip_x = round(float(np.mean(xception_scores)), 2) if xception_scores else None
-        clip_e = round(float(np.mean(efficientnet_scores)), 2) if efficientnet_scores else None
-        cal = calibrate_prediction(
-            xception_pct=clip_x,
-            efficientnet_pct=clip_e,
+        return _analyze_sampled_video_frames(
+            sampled_frames=sampled_frames,
+            duration=duration,
+            filename=file.filename or "video.mp4",
+            evidence_sha256=hashlib.sha256(data).hexdigest(),
+            detector=detector,
+            model_mode=model_mode,
             threshold=threshold,
+            do_save=do_save,
+            start_time=start_time,
+            total_sampled_count=total_indices,
         )
-        clip_pct = cal["ensemble_fake_percentage"]
+    finally:
+        cleanup_low_memory()
 
-        peak_gradcam = None
-        if peak_candidate is not None:
-            _, peak_crop, peak_idx, peak_ts = peak_candidate
-            with inference_lock:
-                peak_res = _run_face_models(
-                    peak_crop, model_mode=mode_norm, threshold=threshold, with_gradcam=True
-                )
-            peak_gradcam = {
-                "frame_index": peak_idx,
-                "time_seconds": peak_ts,
-                "fake_class_percentage": peak_res["fake_class_percentage"],
-                "original_face": peak_res["original_face"],
-                "gradcam_overlay": peak_res["gradcam_overlay"],
-                "heatmap": peak_res["heatmap"],
-            }
 
-        model_label = {
-            "xception": "DeepfakeBench Xception",
-            "efficientnet": "DeepfakeBench EfficientNet-B4",
-            "ensemble": "Dual-Model Ensemble (XceptionNet + EfficientNet-B4)",
-        }[mode_norm]
+@app.post("/api/detect/video-frames")
+def detect_video_frames(
+    frames: list[UploadFile] = File(...),
+    timestamps_json: str = Form("[]"),
+    duration_seconds: float = Form(0.0),
+    filename: str = Form("video.mp4"),
+    evidence_sha256: str = Form(""),
+    detector: str = Form("haar"),
+    model_mode: str = Form("xception"),
+    threshold: float = Form(DEFAULT_THRESHOLD),
+    save_history: str | None = Form(None),
+):
+    """Analyze browser-sampled video frame images so >4.2 MB MP4s run seamlessly on cloud hosts."""
+    do_save = _parse_bool(save_history, True)
+    start_time = time.perf_counter()
 
-        if do_save:
-            try:
-                record_scan(
-                    scan_type="video",
-                    filename=file.filename or "video.mp4",
-                    detector="MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
-                    model_mode=model_label,
-                    fake_score=clip_pct,
-                    xception_score=clip_x,
-                    efficientnet_score=clip_e,
-                    verdict=cal["verdict"],
-                    confidence=cal["confidence"],
-                    faces_analyzed=len(valid_scores),
-                    thumbnail=first_thumb,
-                    details={
-                        "duration_seconds": round(duration, 2),
-                        "frames_sampled": len(indices),
-                        "frames_analyzed": len(valid_scores),
-                    },
-                )
-            except Exception:
-                pass
+    if not frames:
+        raise HTTPException(status_code=400, detail="Provide at least 1 video frame image.")
+    if len(frames) > 16:
+        raise HTTPException(status_code=400, detail="Maximum 16 sampled video frames supported.")
 
-        return {
-            "status": "analysis_completed",
-            "media_type": "video",
-            "model": model_label,
-            "model_mode": mode_norm,
-            "face_detector": "MTCNN" if detector_norm == "mtcnn" else "Haar Cascade",
-            "device": str(device),
-            "evidence_sha256": hashlib.sha256(data).hexdigest(),
-            "analyzed_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "duration_seconds": round(duration, 2),
-            "frames_sampled": len(indices),
-            "frames_analyzed": len(valid_scores),
-            "clip_fake_class_score": round(clip_pct / 100.0, 4),
-            "clip_fake_class_percentage": clip_pct,
-            "xception_clip_percentage": clip_x,
-            "efficientnet_clip_percentage": clip_e,
-            "classification": cal["verdict"],
-            "calibration": cal,
-            "peak_frame_gradcam": peak_gradcam,
-            "processing_time_seconds": round(time.perf_counter() - start_time, 2),
-            "frame_results": frame_results,
-            "note": (
-                "Clip-level verdict aggregates sampled frames containing detected faces. "
-                "Grad-CAM is generated on the peak suspicious frame. No temporal recurrent model is used."
-            ),
-        }
+    dur = float(duration_seconds or 0.0)
+    if dur > MAX_VIDEO_SECONDS + 0.5:
+        raise HTTPException(status_code=413, detail="Video must be 20 seconds or shorter.")
+
+    try:
+        parsed_ts = json.loads(timestamps_json or "[]")
+        if not isinstance(parsed_ts, list):
+            parsed_ts = []
+    except json.JSONDecodeError:
+        parsed_ts = []
+
+    sampled_frames: list[tuple[int, float, np.ndarray]] = []
+    hasher = hashlib.sha256()
+
+    try:
+        for idx, upload in enumerate(frames):
+            raw = _read_upload_bytes(upload, MAX_UPLOAD)
+            img = _validate_image_bytes(raw)
+            hasher.update(raw)
+            ts = float(parsed_ts[idx]) if idx < len(parsed_ts) and isinstance(parsed_ts[idx], (int, float)) else round(float(idx), 2)
+            sampled_frames.append((idx, ts, img))
+
+        resolved_dur = dur if dur > 0 else round(float(max([t for _, t, _ in sampled_frames] + [len(sampled_frames)])), 2)
+        resolved_sha = evidence_sha256.strip() or hasher.hexdigest()
+
+        return _analyze_sampled_video_frames(
+            sampled_frames=sampled_frames,
+            duration=resolved_dur,
+            filename=filename,
+            evidence_sha256=resolved_sha,
+            detector=detector,
+            model_mode=model_mode,
+            threshold=threshold,
+            do_save=do_save,
+            start_time=start_time,
+            total_sampled_count=len(sampled_frames),
+        )
     finally:
         cleanup_low_memory()
 

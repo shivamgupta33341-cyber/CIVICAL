@@ -13,6 +13,104 @@ import { getApiBase, getVerdictStyle, isCloudHosting, readApiError } from "./api
 import { downloadVideoReport } from "./civicalReports.js";
 import LlmCopilot from "./LlmCopilot.jsx";
 
+const CLOUD_VIDEO_DIRECT_LIMIT = 4_100_000;
+const MAX_VIDEO_FILE_BYTES = 30 * 1024 * 1024;
+
+async function sha256Hex(file) {
+  try {
+    if (!window.crypto?.subtle) return "";
+    const buf = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest("SHA-256", buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  } catch {
+    return "";
+  }
+}
+
+async function extractVideoFramesClient(file, count = 8) {
+  const objectUrl = URL.createObjectURL(file);
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.src = objectUrl;
+
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out reading MP4 metadata.")), 12000);
+      video.onloadedmetadata = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        clearTimeout(timer);
+        reject(new Error("Browser could not decode this MP4 video."));
+      };
+    });
+
+    const duration = Number(video.duration || 0);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      throw new Error("Invalid MP4 duration.");
+    }
+    if (duration > 20.5) {
+      throw new Error("Video must be 20 seconds or shorter.");
+    }
+
+    const vw = video.videoWidth || 640;
+    const vh = video.videoHeight || 480;
+    const scale = Math.min(1, 880 / Math.max(vw, vh));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(vw * scale));
+    canvas.height = Math.max(1, Math.round(vh * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable for video frame sampling.");
+
+    const n = Math.max(4, Math.min(16, count));
+    const startTs = Math.min(0.05, duration * 0.05);
+    const endTs = Math.max(startTs, duration - Math.min(0.1, duration * 0.05));
+    const step = n > 1 ? (endTs - startTs) / (n - 1) : 0;
+
+    const frames = [];
+    const timestamps = [];
+    const quality = n > 12 ? 0.72 : 0.8;
+
+    for (let i = 0; i < n; i += 1) {
+      const ts = Number((startTs + step * i).toFixed(2));
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out seeking video frame.")), 8000);
+        const onSeeked = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        video.addEventListener("seeked", onSeeked, { once: true });
+        video.currentTime = ts;
+      });
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", quality)
+      );
+      if (blob) {
+        frames.push(blob);
+        timestamps.push(ts);
+      }
+    }
+
+    if (!frames.length) {
+      throw new Error("No video frames could be sampled in the browser.");
+    }
+
+    return {
+      duration: Number(duration.toFixed(2)),
+      frames,
+      timestamps,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export default function VideoDetector({ onScanSaved }) {
   const [file, setFile] = useState(null);
   const [preview, setPreview] = useState("");
@@ -45,19 +143,42 @@ export default function VideoDetector({ onScanSaved }) {
       setPreview("");
       return;
     }
-    const isCloud = isCloudHosting();
-    const maxBytes = isCloud ? 4_200_000 : 30 * 1024 * 1024;
-    if (selected.size > maxBytes) {
-      setError(
-        isCloud
-          ? "Cloud uploads on Vercel free tier support up to 4.2 MB per MP4 video. Trim or compress the clip under 4.2 MB."
-          : "Video must be smaller than 30 MB."
-      );
+    if (selected.size > MAX_VIDEO_FILE_BYTES) {
+      setError("Video must be 30 MB or smaller.");
       setFile(null);
       setPreview("");
       return;
     }
     setFile(selected);
+  }
+
+  async function analyzeViaSampledFrames() {
+    const [{ duration, frames, timestamps }, sha] = await Promise.all([
+      extractVideoFramesClient(file, sampleCount),
+      sha256Hex(file),
+    ]);
+
+    const formData = new FormData();
+    frames.forEach((blob, idx) => {
+      formData.append("frames", blob, `frame_${idx}.jpg`);
+    });
+    formData.append("timestamps_json", JSON.stringify(timestamps));
+    formData.append("duration_seconds", String(duration));
+    formData.append("filename", file.name || "video.mp4");
+    if (sha) formData.append("evidence_sha256", sha);
+    formData.append("detector", detector);
+    formData.append("model_mode", modelMode);
+    formData.append("threshold", String(threshold));
+    formData.append("save_history", "true");
+
+    const response = await fetch(`${getApiBase()}/api/detect/video-frames`, {
+      method: "POST",
+      body: formData,
+    });
+    if (!response.ok) {
+      throw new Error(await readApiError(response, "Sampled frame video analysis failed."));
+    }
+    return response.json();
   }
 
   async function analyzeVideo() {
@@ -66,23 +187,33 @@ export default function VideoDetector({ onScanSaved }) {
     setError("");
     setResult(null);
 
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("detector", detector);
-    formData.append("model_mode", modelMode);
-    formData.append("sample_count", String(sampleCount));
-    formData.append("threshold", String(threshold));
-    formData.append("save_history", "true");
-
     try {
-      const response = await fetch(`${getApiBase()}/api/detect/video`, {
-        method: "POST",
-        body: formData,
-      });
-      if (!response.ok) {
-        throw new Error(await readApiError(response, "Video analysis failed."));
+      let data;
+      const shouldSampleInBrowser = isCloudHosting() && file.size > CLOUD_VIDEO_DIRECT_LIMIT;
+      if (shouldSampleInBrowser) {
+        data = await analyzeViaSampledFrames();
+      } else {
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("detector", detector);
+        formData.append("model_mode", modelMode);
+        formData.append("sample_count", String(sampleCount));
+        formData.append("threshold", String(threshold));
+        formData.append("save_history", "true");
+
+        const response = await fetch(`${getApiBase()}/api/detect/video`, {
+          method: "POST",
+          body: formData,
+        });
+        if (response.status === 413) {
+          data = await analyzeViaSampledFrames();
+        } else if (!response.ok) {
+          throw new Error(await readApiError(response, "Video analysis failed."));
+        } else {
+          data = await response.json();
+        }
       }
-      const data = await response.json();
+
       if (
         !Array.isArray(data.frame_results) ||
         typeof data.clip_fake_class_percentage !== "number"
@@ -156,7 +287,9 @@ export default function VideoDetector({ onScanSaved }) {
 
           <p className="mt-3 text-xs text-[var(--c-subtle)]">
             MP4 • Maximum 20 seconds •{" "}
-            {isCloudHosting() ? "Maximum 4.2 MB (Cloud limit)" : "Maximum 30 MB"}
+            {isCloudHosting()
+              ? "Up to 30 MB (large MP4s auto-sample frames in browser)"
+              : "Maximum 30 MB"}
           </p>
         </div>
 

@@ -47,16 +47,17 @@ export function isCloudHosting() {
   return !base || /vercel\.app/i.test(base);
 }
 
-async function probeHealth(baseUrl, timeoutMs = 18000) {
+async function probeHealth(baseUrl, timeoutMs) {
+  const effectiveTimeout = timeoutMs ?? (isCloudHosting() ? 45000 : 12000);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
   try {
     const response = await fetch(`${baseUrl}/api/health`, {
       signal: controller.signal,
     });
     if (!response.ok) return null;
     const data = await response.json();
-    if (!data?.ready) return null;
+    if (!data?.ready && data?.status !== "running") return null;
     return { base: baseUrl, data };
   } catch {
     return null;
@@ -66,16 +67,22 @@ async function probeHealth(baseUrl, timeoutMs = 18000) {
 }
 
 /**
- * Probe the current backend first, then all fallback Serveo subdomains in parallel.
+ * Probe the current backend first (retrying once on transient cold-start
+ * slowness), then any configured fallback hosts in parallel.
  */
 export async function checkHealthWithFailover() {
-  const current = await probeHealth(API_BASE, 18000);
+  const timeoutMs = isCloudHosting() ? 45000 : 12000;
+  let current = await probeHealth(API_BASE, timeoutMs);
+  if (current) return current;
+
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  current = await probeHealth(API_BASE, timeoutMs);
   if (current) return current;
 
   const others = API_CANDIDATES.filter((url) => url !== API_BASE);
   if (!others.length) return null;
 
-  const results = await Promise.all(others.map((url) => probeHealth(url, 4500)));
+  const results = await Promise.all(others.map((url) => probeHealth(url, 6000)));
   const winner = results.find(Boolean);
   if (winner) {
     setApiBase(winner.base);
@@ -238,13 +245,22 @@ async function attachJpegApp1Segments(jpegBlob, app1Segments) {
  */
 export async function prepareImageForUpload(
   file,
-  { maxBytes = 3_800_000, maxDim = 1920 } = {}
+  { maxBytes = 3_800_000, maxDim = 1920, preserveMetadata = true } = {}
 ) {
-  if (!file || file.size <= maxBytes) return file;
+  if (!file || (preserveMetadata && file.size <= maxBytes)) return file;
+  if (!preserveMetadata && file.size <= maxBytes * 0.7) return file;
 
-  const app1Segments = await extractJpegApp1Segments(file);
-  const app1Bytes = app1Segments.reduce((sum, s) => sum + s.byteLength, 0);
-  const pixelBudget = Math.max(800_000, maxBytes - app1Bytes);
+  const rawApp1 = preserveMetadata ? await extractJpegApp1Segments(file) : [];
+  const maxMetadataBytes = Math.min(450_000, Math.floor(maxBytes * 0.3));
+  const app1Segments = [];
+  let app1Bytes = 0;
+  for (const seg of rawApp1) {
+    if (app1Bytes + seg.byteLength <= maxMetadataBytes) {
+      app1Segments.push(seg);
+      app1Bytes += seg.byteLength;
+    }
+  }
+  const pixelBudget = Math.max(600_000, maxBytes - app1Bytes);
 
   let source;
   try {
@@ -262,6 +278,7 @@ export async function prepareImageForUpload(
     { dim: Math.min(maxDim, 1600), q: 0.86 },
     { dim: Math.min(maxDim, 1280), q: 0.8 },
     { dim: Math.min(maxDim, 1024), q: 0.72 },
+    { dim: Math.min(maxDim, 800), q: 0.6 },
   ];
 
   let lastBlob = null;
@@ -279,7 +296,10 @@ export async function prepareImageForUpload(
       const blob = await canvasToBlob(canvas, "image/jpeg", q);
       lastBlob = blob;
       if (blob.size <= pixelBudget) {
-        const finalBlob = await attachJpegApp1Segments(blob, app1Segments);
+        const finalBlob =
+          app1Segments.length > 0 && blob.size + app1Bytes <= maxBytes
+            ? await attachJpegApp1Segments(blob, app1Segments)
+            : blob;
         return new File([finalBlob], `${baseName}.jpg`, { type: "image/jpeg" });
       }
     }
@@ -290,7 +310,10 @@ export async function prepareImageForUpload(
   }
 
   if (lastBlob) {
-    const finalBlob = await attachJpegApp1Segments(lastBlob, app1Segments);
+    const finalBlob =
+      app1Segments.length > 0 && lastBlob.size + app1Bytes <= maxBytes
+        ? await attachJpegApp1Segments(lastBlob, app1Segments)
+        : lastBlob;
     return new File([finalBlob], `${baseName}.jpg`, { type: "image/jpeg" });
   }
   return file;

@@ -8,23 +8,39 @@ const LOCAL_RAW_LIMIT = 9_800_000;
  * while keeping EXIF APP1 segments intact via prepareImageForUpload).
  */
 export async function suggestAiEngine({ file = null, url = "" }) {
-  const formData = new FormData();
+  const sendWith = async (uploadCandidate) => {
+    const formData = new FormData();
+    if (uploadCandidate) {
+      formData.append("file", uploadCandidate, uploadCandidate.name || "image.jpg");
+    } else if (url && url.trim()) {
+      formData.append("url", url.trim());
+    } else {
+      throw new Error("Provide an image file or URL to analyze photo behavior.");
+    }
+    return fetch(`${getApiBase()}/api/analyze/suggest-engine`, {
+      method: "POST",
+      body: formData,
+    });
+  };
+
+  let res;
   if (file) {
     const ready = await prepareImageForUpload(file, {
-      maxDimension: 1440,
+      maxDim: 1440,
       maxBytes: 2_600_000,
     });
-    formData.append("file", ready, file.name || "image.jpg");
-  } else if (url && url.trim()) {
-    formData.append("url", url.trim());
+    res = await sendWith(ready);
+    if (res.status === 413) {
+      const compact = await prepareImageForUpload(file, {
+        maxDim: 1024,
+        maxBytes: 1_800_000,
+        preserveMetadata: false,
+      });
+      res = await sendWith(compact);
+    }
   } else {
-    throw new Error("Provide an image file or URL to analyze photo behavior.");
+    res = await sendWith(null);
   }
-
-  const res = await fetch(`${getApiBase()}/api/analyze/suggest-engine`, {
-    method: "POST",
-    body: formData,
-  });
   if (!res.ok) {
     throw new Error(await readApiError(res, `Engine advisor failed (${res.status})`));
   }
@@ -36,21 +52,32 @@ export async function suggestAiEngine({ file = null, url = "" }) {
  * so EXIF, SubIFD, GPS, XMP, ICC, and PNG chunks remain 100% authentic.
  */
 export async function runForensicsInspection({ file = null, url = "", saveHistory = true }) {
-  const formData = new FormData();
-  formData.append("save_history", saveHistory ? "true" : "false");
-
   if (file) {
     const rawLimit = isCloudHosting() ? CLOUD_RAW_LIMIT : LOCAL_RAW_LIMIT;
     const uploadFile =
       file.size <= rawLimit
         ? file
-        : await prepareImageForUpload(file, { maxDimension: 1800, maxBytes: 3_600_000 });
-    formData.append("file", uploadFile, file.name || "image.jpg");
+        : await prepareImageForUpload(file, { maxDim: 1800, maxBytes: 3_600_000 });
 
-    const res = await fetch(`${getApiBase()}/api/forensics/analyze`, {
-      method: "POST",
-      body: formData,
-    });
+    const postFile = async (candidate) => {
+      const formData = new FormData();
+      formData.append("save_history", saveHistory ? "true" : "false");
+      formData.append("file", candidate, candidate.name || "image.jpg");
+      return fetch(`${getApiBase()}/api/forensics/analyze`, {
+        method: "POST",
+        body: formData,
+      });
+    };
+
+    let res = await postFile(uploadFile);
+    if (res.status === 413) {
+      const compact = await prepareImageForUpload(file, {
+        maxDim: 1280,
+        maxBytes: 2_200_000,
+        preserveMetadata: false,
+      });
+      res = await postFile(compact);
+    }
     if (!res.ok) {
       throw new Error(await readApiError(res, `Forensic inspection failed (${res.status})`));
     }
@@ -58,6 +85,8 @@ export async function runForensicsInspection({ file = null, url = "", saveHistor
   }
 
   if (url && url.trim()) {
+    const formData = new FormData();
+    formData.append("save_history", saveHistory ? "true" : "false");
     formData.append("url", url.trim());
     const res = await fetch(`${getApiBase()}/api/forensics/analyze-url`, {
       method: "POST",
