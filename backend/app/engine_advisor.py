@@ -211,13 +211,13 @@ def advise_ai_engine(
             recommended_detector = "mtcnn"
             reasons.append("Multiple faces detected — MTCNN 5-landmark alignment ensures each face is scanned cleanly.")
     elif face_count == 1 and aspect_square_like and area_ratio >= 0.22 and border_delta >= 0.34 and not has_camera_exif:
-        recommended = "xception"
+        recommended = "ensemble"
         confidence = "Medium"
         reasons.append(
             f"Tight portrait framing ({round(area_ratio * 100)}% face area) with noticeable face-vs-background texture shift ({border_delta:.2f})."
         )
         reasons.append(
-            "XceptionNet excels at localized face-swap blending boundaries and provides crisp facial Grad-CAM heatmaps."
+            "Hybrid Ensemble fuses XceptionNet boundary Grad-CAM with EfficientNet-B4, SwinV2, and SigLIP instead of relying on a single CNN."
         )
     elif face_count == 1 and smoothness >= 0.72 and noise_std <= 3.6 and ai_gen_available and not has_camera_exif:
         recommended = "ai_gen" if area_ratio < 0.16 else "ensemble"
@@ -231,12 +231,14 @@ def advise_ai_engine(
             else "AI-Gen Detector catches generative skin diffusion patterns across the whole composition."
         )
     elif face_count == 1 and low_res_or_compressed and min(h, w) <= 360:
-        recommended = "efficientnet"
+        recommended = "ensemble"
         confidence = "Medium"
         reasons.append(
-            f"Compact/recompressed portrait ({w}x{h}) matches EfficientNet-B4's multi-scale facial artifact inspection."
+            f"Compact/recompressed portrait ({w}x{h}) benefits from cross-architecture consensus."
         )
-        reasons.append("Switch to Hybrid Ensemble for maximum cross-architecture agreement if uncertain.")
+        reasons.append(
+            "Hybrid Ensemble pairs EfficientNet-B4 with XceptionNet and SwinV2+SigLIP to curb single-backbone false positives on compressed photos."
+        )
     else:
         recommended = "ensemble"
         if face_count >= 2:
